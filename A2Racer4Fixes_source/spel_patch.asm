@@ -27,6 +27,10 @@
 ; device is refused because the deeper Z-buffer isn't in video memory, it tries once more
 ; with the game's own 16-bit Z-buffer.
 ;
+; Passing remarks:
+; The T key makes the player's racer say a remark for passing someone. Barbarally never
+; said one, and Tommy and James only some of theirs. See "Passing remarks" in the second part.
+;
 ; Large displays:
 ; On Windows 11 (seen on a Radeon RX 6700 XT and reported on an RX 7900 XTX) Direct3D
 ; refuses any render target wider or taller than 2048 pixels with DDERR_INVALIDOBJECT,
@@ -1909,6 +1913,78 @@ kernel32_name:        db "KERNEL32.DLL", 0
 virtual_protect_name: db "VirtualProtect", 0
 d3dim_name:           db "D3DIM.DLL", 0
 d3dim700_name:        db "D3DIM700.DLL", 0
+
+; Passing remarks:
+; The T key makes the player's racer say the next of his or her remarks for passing someone:
+; the samples CPAnn_mm.WAV, with nn the racer and mm counting from 00. When a race loads,
+; FUN_0041BDE0 makes a list of them for each racer, and stopped at the first number without
+; a sample. Barbarally's are CPA04_03 to 05, so her list stayed empty and T did nothing;
+; Tommy got 2 of his 4 (00, 01, 04, 05) and James 1 of his 4 (00, 03, 04, 07). The jump at
+; the end of that loop (file 0x1BE40) is now unconditional, so it tries all 16 numbers, which
+; is the loop's own limit and what a list holds, and skips the ones that aren't there. A list
+; without gaps comes out as it did.
+;
+; FUN_0041BDE0 also makes lists for the racers 0 to NrOpponents only. A race without
+; opponents has that at 0, so there only racer 0, Edgar, had a list and T did nothing for
+; the other four. This replaces the call of FUN_0041BDE0, with the radio in ecx and ebx:
+; it makes the player's list as well when that loop left it out, the way the loop does it,
+; and writes how many remarks each racer has to debug.txt. The radio has 7 lists of each
+; kind. From car 7 on the T key takes the being-passed list of racer car - 7 for its own,
+; which stays as it is; a race with such a car doesn't load with the game's own files.
+;
+; The lists for collisions (CCO) and for being passed (CBP) are cut short by the same test.
+; The events that play them, 6 and 8, have no caller, so those stay as they are.
+BUILD_VOICES      equ 0x41bde0          ; ecx = radio
+ADD_PASSING_VOICE equ 0x41b9d0          ; thiscall on the radio: racer, number, 1 = passing
+NEW_VOICE_LIST    equ 0x41c660          ; thiscall on a list: how many it can hold
+PLAYER_RACER      equ 0x6fba5c
+OPPONENT_COUNT    equ 0x5d2ab0          ; NrOpponents, 0 when a race has none
+PASSING_LISTS     equ 0xec              ; in the radio, 7 of 16 bytes
+VOICE_LISTS       equ 7
+VOICE_COUNT       equ 4                 ; in a list
+VOICE_NUMBERS     equ 16
+
+passing_voices:
+    call BUILD_VOICES
+    push esi
+    push edi
+    mov esi, [PLAYER_RACER]
+    cmp esi, VOICE_LISTS
+    jae .report                         ; no list of its own
+    cmp esi, [OPPONENT_COUNT]
+    jle .report                         ; made already
+    mov ecx, esi
+    shl ecx, 4
+    lea ecx, [ebx+ecx+PASSING_LISTS]
+    push VOICE_NUMBERS
+    call NEW_VOICE_LIST
+    xor edi, edi
+.sample:
+    push 1
+    push edi
+    push esi
+    mov ecx, ebx
+    call ADD_PASSING_VOICE
+    inc edi
+    cmp edi, VOICE_NUMBERS
+    jl .sample
+.report:
+    mov esi, VOICE_LISTS
+.count:
+    dec esi
+    mov eax, esi
+    shl eax, 4
+    push dword [ebx+eax+PASSING_LISTS+VOICE_COUNT]
+    test esi, esi
+    jnz .count
+    push passing_text
+    call GAME_LOG
+    add esp, 4+VOICE_LISTS*4
+    pop edi
+    pop esi
+    ret
+
+passing_text: db "COPRADIO: passing remarks of racers 0 to 6: %d %d %d %d %d %d %d", 10, 0
 
 ; ---------------------------------------------------------------------------------------
 ; Third part: the redirected call in the SetEntries wrapper, at VA 0x4C9EF7, file 0xC9EF7.

@@ -61,6 +61,7 @@ file offset 0x1B3798 -> VA 0x005B3798
 | 16 | When Direct3D refuses its 3D device, the race says why, instead of stopping with "Unhandled exception!" |
 | 17 | Windows 10 and 11 refuse a Direct3D 1 to 7 render target above 2048 pixels; the patch removes that check from Direct3D in memory while the game runs, and otherwise uses the largest mode of the same shape that Direct3D accepts |
 | 18 | With the 3D card off, an unchanged palette no longer stops the race on Windows 11 |
+| 19 | The T key's remarks: every sample a racer has is found, also when their numbers have gaps, and also for the player on a stage without opponents |
 
 ## Patch part 1: display-mode table
 
@@ -1073,6 +1074,93 @@ The first part of the added code changed in 50 bytes for this part and part 17, 
 - The size of the countdown digits in this mode, which follows the reference width. It should be as in the original, at 640x480.
 - When the Ramp device itself is refused, as under Wine, the race still stops with "Unhandled exception!": part 16 covers only the hardware and RGB devices.
 
+## Patch part 19: the T key
+
+During a race the T key makes the player's racer say a remark for passing someone. Playing as Barbarally it did nothing, with the original `spel.dat` and with every version of this patch up to v1.5.7.
+
+### Why
+
+The key is read in `FUN_0044EA60`: while a race runs, `CM_KEYB_T` on `Keyboard0` calls `FUN_0041BE70`, the radio at `0x005D3118`, with event 9. When the radio is idle, that takes the list at `radio + 0xEC + car × 16`, with the car from `[PLAYER] CAR` in `game.ini` at `0x006FBA5C`, and sets state `0x15`. The radio's tick `FUN_0041C150` then plays the next entry of that list and waits in state `0x16` until it ends. An empty list resets the radio at once, without a sound or a message.
+
+A list is 16 bytes: how many entries it can hold, how many it has, the current one, and a pointer to the entries. The radio has three groups of 7: for collisions at `+0x7C` (samples `CCOnn_mm.WAV`), for passing at `+0xEC` (`CPAnn_mm.WAV`) and for being passed at `+0x15C` (`CBPnn_mm.WAV`), with `nn` the racer and `mm` a number. `FUN_0041BDE0` fills them when a race loads. For each racer and each group it counts `mm` up from 0, and `FUN_0041B690` (collisions) or `FUN_0041B9D0` (passing and being passed) adds the sample with that number when `FUN_004C64D0` finds its file. The loop for passing:
+
+```text
+0041be2a  33 ff           xor edi, edi
+0041be2c  83 ff 10        cmp edi, 0x10
+0041be2f  7d 11           jge 0x0041be42
+0041be31  6a 01           push 1                  ; passing
+0041be33  57              push edi                ; number
+0041be34  56              push esi                ; racer
+0041be35  8b cb           mov ecx, ebx            ; radio
+0041be37  e8 94 fb ff ff  call 0x0041b9d0         ; 0 when added, -1 when there is no such sample
+0041be3c  47              inc edi
+0041be3d  83 f8 ff        cmp eax, -1
+0041be40  75 ea           jne 0x0041be2c          ; stops at the first number without a sample
+```
+
+The samples in `rcs.img` don't all count from 00 without gaps:
+
+| Racer | `CPA` samples | Found by the loop |
+|---|---|---|
+| 0, Edgar | 00 01 02 03 04 | 5 |
+| 1, Tommy | 00 01 04 05 | 2 |
+| 2, James | 00 03 04 07 | 1 |
+| 3, Kat | 00 01 02 03 04 05 | 6 |
+| 4, Barbarally | 03 04 05 | 0 |
+| 5 and 6 | none | 0 |
+
+So Barbarally's list was empty. All 22 of these samples are also lines of the communicator in `communi.ini`, which loads them by name and was never affected.
+
+A second cause leaves the list out altogether. `FUN_0041BDE0` runs for the racers 0 to `NrOpponents` (`0x005D2AB0`, 4 from `intel.ini`). For the chase stages the menu writes `OPPONENTS=0` in `game.ini`, and `FUN_0042DE60` then sets that count to 0 before the radio is set up. There only racer 0 got lists, and T was silent for the other four.
+
+### The fix
+
+- At `0x0041BE40` (file `0x01BE40`) `75 EA` becomes `EB EA`: the jump back is unconditional, and the loop ends at its own limit of 16 numbers, which is also what a list holds. A missing sample costs one look in the archive's index and one failed `fopen`; `FUN_0041B9D0` cleans up after itself and reports nothing. Lists without gaps come out as before, in the same order.
+- At `0x0041B60F` the call of `FUN_0041BDE0` in the radio's setup `FUN_0041B220` goes to `passing_voices`, in the second part of the added code. That calls `FUN_0041BDE0`, and when the player's car is below 7 and above `NrOpponents`, makes the player's passing list the way the loop does: `FUN_0041C660` for 16 entries, then `FUN_0041B9D0` for the numbers 0 to 15. It then writes one line with the seven counts to `debug.txt`: `COPRADIO: passing remarks of racers 0 to 6: 5 4 4 6 3 0 0`.
+
+Left as they are:
+
+- The collision and being-passed lists are cut short by the same test. The events that would play them, 6 and 8, are raised nowhere in the game, and neither is 7, an opponent's passing remark. So the collision lists are never played, and the being-passed lists only in the way of the next point.
+- Event 9 doesn't check the car number. `game.ini` may hold a car from 0 to 10, and for 7 to 10 the T key would take the being-passed list of racers 0 to 3 for its own; those hold 0, 5, 0 and 1 samples behind their gap test. This is from the code only: with the game's own files a race with one of those cars stops while it loads, because `car_snd.ini` has no `GearA` sound for their car types. Unchanged.
+- While a remark plays, the radio takes no other event, so a police megaphone line or the voice of a communicator message that starts in that second or two is skipped; the message's text still shows. That was already so for Edgar, Tommy, James and Kat, and now holds for Barbarally too.
+- Cars 5 and 6 have no samples and stay silent.
+- The game's sound system holds 450 types. A normal race had 385 after loading and now has 393, the 8 added remarks.
+
+### Measurements
+
+Under Wine 11.20 with software rendering, a race on the first stage with `car=4` in `game.ini`, a tool that presses T every 2.6 seconds and one that reads the radio's memory. "Before" is v1.5.7, whose code is the original's in all of this; the original `spel.dat` itself doesn't reach a race under Wine.
+
+| | v1.5.7 | v1.5.8 |
+|---|---|---|
+| Passing remarks of racers 0 to 4 | 5, 2, 1, 6, 0 | 5, 4, 4, 6, 3 |
+| Radio after T | state `0x15`, then 0 after 20 to 26 ms, 8 times out of 8 | `0x15`, `0x16` with a sample, then 0 |
+| Samples played | none | three in turn, for 1.47, 1.18 and 2.05 s |
+| Sound types | 385 of 450 | 393 of 450 |
+
+The three times match the lengths of `cpa04_03.wav`, `cpa04_04.wav` and `cpa04_05.wav`: 1.46, 1.16 and 2.04 s.
+
+The same race with `Opponents=0`:
+
+| | v1.5.7 | v1.5.8 |
+|---|---|---|
+| Passing remarks, `car=4` | 5, 0, 0, 0, 0 | 5, 0, 0, 0, 3 |
+| Radio after T, `car=4` | back to 0 at once | plays a sample |
+| Passing remarks, `car=0` | | 5, 0, 0, 0, 0 |
+
+Other cars in v1.5.8:
+
+- `car=1`, Tommy: T plays his samples in turn, the first for 2.04 s.
+- `car=5`: the counts stay 5, 4, 4, 6, 3, 0, 0, and T resets the radio at once, as before.
+- `car=6` with `Opponents=0`: 5, 0, 0, 0, 0, 0, 0, and T resets the radio at once. Here `passing_voices` made an empty list for car 6.
+- `car=8` set by hand in `game.ini` stops while the race loads, with "No sound type name found for GearA sound" in `debug.txt`, in v1.5.7 and v1.5.8 alike, before the radio is set up. The cars 7, 9 and 10 were not run.
+
+### What this doesn't establish
+
+- That the remarks are heard: nobody listened to these runs. The radio waits for as long as each sample lasts, which shows that the sound system played them.
+- The original `spel.dat` at run time. Its code and data say the same as the v1.5.7 run shows.
+- A real chase stage, 1, 3 or 4: the case without opponents was made with `Opponents=0` on the first stage.
+- Real Windows: tested under Wine only.
+
 ## All added and changed bytes
 
 This has every change from the parts above, apart from the bytes that parts 2 to 5 describe themselves, the changes to `menu.exe` in parts 7 and 14, and the changes to `A2Racer4.exe` in part 15.
@@ -1203,9 +1291,9 @@ D7 23 3D 00 00 80 37 0A D7 23 3C 89 88 88 3B 00 00 10 40 00 00 00 3F 00
 
 After it, at `0x175FF0`, come two 32-bit values: a fixed width and height, or `0` and `0` to follow the display.
 
-The display size check of part 17, the palette check of part 18 and the Z-buffer retry of part 8 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. That code ends with 2 zero bytes of padding.
+The display size check of part 17, the palette check of part 18, the Z-buffer retry of part 8 and the list of part 19 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. NASM pads that code with zero bytes to a multiple of 4; at 1748 bytes it needs none.
 
-1580 bytes at `0x18C470`:
+1748 bytes at `0x18C470`:
 
 ```text
 55 53 E8 75 01 00 00 85 C0 0F 85 67 01 00 00 68 27 5F 57 00 FF 15 A0 60
@@ -1273,7 +1361,14 @@ E0 50 6A 40 6A 04 8D 47 01 50 FF 15 BC 1F 75 00 85 C0 74 1D 83 4F 01 FF
 6A 00 89 E0 50 FF 74 24 08 6A 04 8D 47 01 50 FF 15 BC 1F 75 00 83 C4 04
 45 83 C4 04 83 C6 FB 83 C7 05 47 4E EB A6 C2 04 00 4B 45 52 4E 45 4C 33
 32 2E 44 4C 4C 00 56 69 72 74 75 61 6C 50 72 6F 74 65 63 74 00 44 33 44
-49 4D 2E 44 4C 4C 00 44 33 44 49 4D 37 30 30 2E 44 4C 4C 00
+49 4D 2E 44 4C 4C 00 44 33 44 49 4D 37 30 30 2E 44 4C 4C 00 E8 3F F3 E8
+FF 56 57 8B 35 5C BA 6F 00 83 FE 07 73 2E 3B 35 B0 2A 5D 00 7E 26 89 F1
+C1 E1 04 8D 8C 0B EC 00 00 00 6A 10 E8 97 FB E8 FF 31 FF 6A 01 57 56 89
+D9 E8 FA EE E8 FF 47 83 FF 10 7C EF BE 07 00 00 00 4E 89 F0 C1 E0 04 FF
+B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
+5E C3 43 4F 50 52 41 44 49 4F 3A 20 70 61 73 73 69 6E 67 20 72 65 6D 61
+72 6B 73 20 6F 66 20 72 61 63 65 72 73 20 30 20 74 6F 20 36 3A 20 25 64
+20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00
 ```
 
 | File offset | Original | Patched | What |
@@ -1392,6 +1487,8 @@ E0 50 6A 40 6A 04 8D 47 01 50 FF 15 BC 1F 75 00 85 C0 74 1D 83 4F 01 FF
 | `0x020E15` | `E8 E6 59 08 00` | `E8 32 4F 15 00` | Supercop pedal |
 | `0x0BBDC5` | `8B 44 24 64 50 50` | `E8 0D A1 0B 00 90` | Direct3D device error |
 | `0x0BBE56` | `33 C0 8B 4C 24 54` | `E9 86 A0 0B 00 90` | no Direct3D device |
+| `0x01BE40` | `75 EA` | `EB EA` | passing remarks |
+| `0x01B60F` | `E8 CC 07 00 00` | `E8 88 14 17 00` | passing remarks |
 | `0x0C9EF7` | `6A 00 50 FF 51 18` | `50 E8 18 28 0C 00` | palette entries |
 | `0x000248` | `08 44 1C 00` | `00 50 1C 00` | data section size |
 | `0x0001F8` | `4A 44 17 00` | `00 50 17 00` | code section size |
@@ -1765,7 +1862,14 @@ E0 50 6A 40 6A 04 8D 47 01 50 FF 15 BC 1F 75 00 85 C0 74 1D 83 4F 01 FF
 6A 00 89 E0 50 FF 74 24 08 6A 04 8D 47 01 50 FF 15 BC 1F 75 00 83 C4 04
 45 83 C4 04 83 C6 FB 83 C7 05 47 4E EB A6 C2 04 00 4B 45 52 4E 45 4C 33
 32 2E 44 4C 4C 00 56 69 72 74 75 61 6C 50 72 6F 74 65 63 74 00 44 33 44
-49 4D 2E 44 4C 4C 00 44 33 44 49 4D 37 30 30 2E 44 4C 4C 00
+49 4D 2E 44 4C 4C 00 44 33 44 49 4D 37 30 30 2E 44 4C 4C 00 E8 3F F3 E8
+FF 56 57 8B 35 5C BA 6F 00 83 FE 07 73 2E 3B 35 B0 2A 5D 00 7E 26 89 F1
+C1 E1 04 8D 8C 0B EC 00 00 00 6A 10 E8 97 FB E8 FF 31 FF 6A 01 57 56 89
+D9 E8 FA EE E8 FF 47 83 FF 10 7C EF BE 07 00 00 00 4E 89 F0 C1 E0 04 FF
+B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
+5E C3 43 4F 50 52 41 44 49 4F 3A 20 70 61 73 73 69 6E 67 20 72 65 6D 61
+72 6B 73 20 6F 66 20 72 61 63 65 72 73 20 30 20 74 6F 20 36 3A 20 25 64
+20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00
 """)
 if data[RDATA_OFFSET:RDATA_OFFSET + len(RDATA)] not in (bytes(len(RDATA)), RDATA):
     raise RuntimeError("Unexpected bytes where the .rdata code goes. Wrong executable version?")
@@ -1886,6 +1990,8 @@ for offset, old, new in [
     (0x020E15, "E8 E6 59 08 00", "E8 32 4F 15 00"),
     (0x0BBDC5, "8B 44 24 64 50 50", "E8 0D A1 0B 00 90"),
     (0x0BBE56, "33 C0 8B 4C 24 54", "E9 86 A0 0B 00 90"),
+    (0x01BE40, "75 EA", "EB EA"),
+    (0x01B60F, "E8 CC 07 00 00", "E8 88 14 17 00"),
     (0x0C9EF7, "6A 00 50 FF 51 18", "50 E8 18 28 0C 00"),
     (0x000248, "08 44 1C 00", "00 50 1C 00"),
     (0x0001F8, "4A 44 17 00", "00 50 17 00"),
