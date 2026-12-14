@@ -1930,7 +1930,8 @@ d3dim700_name:        db "D3DIM700.DLL", 0
 ; it makes the player's list as well when that loop left it out, the way the loop does it,
 ; and writes how many remarks each racer has to debug.txt. The radio has 7 lists of each
 ; kind. From car 7 on the T key takes the being-passed list of racer car - 7 for its own,
-; which stays as it is; a race with such a car doesn't load with the game's own files.
+; which stays as it is. Of those only car 7, the truck of the car update, loads, and racer
+; 0 has an empty list there.
 ;
 ; The lists for collisions (CCO) and for being passed (CBP) are cut short by the same test.
 ; The events that play them, 6 and 8, have no caller, so those stay as they are.
