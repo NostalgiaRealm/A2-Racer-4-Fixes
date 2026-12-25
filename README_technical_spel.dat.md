@@ -62,6 +62,7 @@ file offset 0x1B3798 -> VA 0x005B3798
 | 17 | Windows 10 and 11 refuse a Direct3D 1 to 7 render target above 2048 pixels; the patch removes that check from Direct3D in memory while the game runs, and otherwise uses the largest mode of the same shape that Direct3D accepts |
 | 18 | With the 3D card off, an unchanged palette no longer stops the race on Windows 11 |
 | 19 | The T key's remarks: every sample a racer has is found, also when their numbers have gaps, and also for the player on a stage without opponents |
+| 20 | The section log of position and damage is kept to its seven racers, so the truck of the car update no longer writes into the police radio |
 
 ## Patch part 1: display-mode table
 
@@ -1161,6 +1162,76 @@ Other cars in v1.5.8:
 - A real chase stage, 1, 3 or 4: the case without opponents was made with `Opponents=0` on the first stage.
 - Real Windows: tested under Wine only.
 
+## Patch part 20: the truck's section log
+
+Found in the web port of the game (`A2-Racer-4` 1.3.4), where a player's Quick Race with the truck on the Country etappe ended with `Value out of range`. The fault is in the original `spel.dat`.
+
+### Cause
+
+The end of `FUN_004128A0` logs the player once per twentieth of the race:
+
+```text
+00412beb  call __ftol                     ; section, from the distance driven
+00412bf0  mov  esi, eax
+00412bf2  mov  eax, [0x6fba5c]            ; the player's car
+00412bf7  lea  edx, [eax+eax*4]
+00412bfa  lea  eax, [esi+edx*4]           ; car * 20 + section
+00412bfd  cmp  dword [eax*4+0x5d2cb0], -1
+00412c05  jne  0x412c3f
+00412c07  mov  ecx, [0x6fbaa4]            ; position
+00412c13  mov  [eax*4+0x5d2cb0], ecx
+...                                       ; FUN_00426F60, FUN_00425300: the damage
+00412c38  mov  [edx*4+0x5d2ee0], eax
+```
+
+- Both tables hold 7 racers of 20 sections: positions at `0x5D2CB0`, damage at `0x5D2EE0`, which ends at `0x5D3110`. No bound is checked.
+- With Davilex's car update the player's car can be 7, the truck. Its index is 140 and up, so its position lands in racer 0's damage entries, and its damage at `0x5D3110` and up.
+- The police radio's object starts at `0x5D3118` (part 19). Its first fields are sample lists of the form capacity, count, current entry, pointer; in the test run the first holds 8, 0, a number and a pointer. Sections 2 to 19 of the truck's damage are written over the object's first `0x48` bytes. The racers' lists of part 19, from `+0x7C`, are not reached.
+- A radio event that then reads such a list takes a damage value for a count, an entry or a pointer. In the web port that is the game's own error `Value out of range`; on Windows it can also be an access violation. Inferred from the code: which of the two, and when, was not measured on Windows.
+
+### The change
+
+At `0x00412BFA`, 69 bytes, the same instructions with the index kept in `esi`, which the calls preserve. That saves the second calculation and leaves room for the bound:
+
+```text
+00412bfa  lea  esi, [esi+edx*4]
+00412bfd  cmp  esi, 140
+00412c03  jae  0x412c3f                   ; not one of the 7 racers: no entry
+00412c05  cmp  dword [esi*4+0x5d2cb0], -1
+00412c0d  jne  0x412c3f
+00412c0f  mov  ecx, [0x6fbaa4]
+00412c15  mov  edx, [0x6fba58]
+00412c1b  mov  [esi*4+0x5d2cb0], ecx
+00412c22  push edx
+00412c23  mov  ecx, 0x5d3460
+00412c28  call 0x426f60
+00412c2d  mov  ecx, eax
+00412c2f  call 0x425300
+00412c34  mov  [esi*4+0x5d2ee0], eax
+00412c3b  nop (4)
+```
+
+The compare is unsigned, so a negative index is left out too. No added code. The web port has the same bytes. Only the developers' `GAMEPLAY.TXT` report reads the log, so the truck is simply missing from a report that players don't get.
+
+### Tested
+
+Wine 11.20 with software rendering, a copy of the game with the car update's files, `car=7` and `etappe=9` (Country) in `game.ini`, gas held by a key tool, and `memwatch` on the memory around the end of the log:
+
+| | v1.5.8 | v1.5.9 |
+|---|---|---|
+| `0x5D2EE4`, `0x5D2EE8`: racer 0's damage, sections 1 and 2 | `-1` to 0 at 1.3 s and 61.8 s | stay `-1` |
+| `0x5D3114`: behind the log | 0 to `0x80` at 61.8 s | stays 0 |
+| `0x5D3118`: the radio's first field | 8 to `0xC7` at 70.1 s | stays 8 |
+| `0x5D311C` | 0 to `0xC7` at 87.0 s | stays 0 |
+
+Both runs lasted 190 s and the truck drove in both, with damage on its meter in the v1.5.9 run.
+
+### What this doesn't establish
+
+- The crash on Windows or under Wine: no police chase was run after the overwrite. The web port's check, `tools/check-truck-log.mjs` there, shows the error on the same game code before the change and none after.
+- Real Windows: tested under Wine only.
+- Cars 8 to 10 can't be chosen and don't load (part 19); the bound covers them as well.
+
 ## All added and changed bytes
 
 This has every change from the parts above, apart from the bytes that parts 2 to 5 describe themselves, the changes to `menu.exe` in parts 7 and 14, and the changes to `A2Racer4.exe` in part 15.
@@ -1489,6 +1560,7 @@ B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
 | `0x0BBE56` | `33 C0 8B 4C 24 54` | `E9 86 A0 0B 00 90` | no Direct3D device |
 | `0x01BE40` | `75 EA` | `EB EA` | passing remarks |
 | `0x01B60F` | `E8 CC 07 00 00` | `E8 88 14 17 00` | passing remarks |
+| `0x012BFA` | `8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00` | `8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90` | section log |
 | `0x0C9EF7` | `6A 00 50 FF 51 18` | `50 E8 18 28 0C 00` | palette entries |
 | `0x000248` | `08 44 1C 00` | `00 50 1C 00` | data section size |
 | `0x0001F8` | `4A 44 17 00` | `00 50 17 00` | code section size |
@@ -1992,6 +2064,7 @@ for offset, old, new in [
     (0x0BBE56, "33 C0 8B 4C 24 54", "E9 86 A0 0B 00 90"),
     (0x01BE40, "75 EA", "EB EA"),
     (0x01B60F, "E8 CC 07 00 00", "E8 88 14 17 00"),
+    (0x012BFA, "8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00", "8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90"),
     (0x0C9EF7, "6A 00 50 FF 51 18", "50 E8 18 28 0C 00"),
     (0x000248, "08 44 1C 00", "00 50 1C 00"),
     (0x0001F8, "4A 44 17 00", "00 50 17 00"),

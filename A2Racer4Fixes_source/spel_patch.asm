@@ -31,6 +31,11 @@
 ; The T key makes the player's racer say a remark for passing someone. Barbarally never
 ; said one, and Tommy and James only some of theirs. See "Passing remarks" in the second part.
 ;
+; Section log (no added code, see the patcher's "section log" row at 0x412BFA):
+; The end of FUN_004128A0 logs the player's position and damage per twentieth of the race
+; in two tables of 7 racers. The truck of the car update is car 7, and its damage landed
+; in the police radio's lists behind the tables. An index of 7 * 20 or more is not logged.
+;
 ; Large displays:
 ; On Windows 11 (seen on a Radeon RX 6700 XT and reported on an RX 7900 XTX) Direct3D
 ; refuses any render target wider or taller than 2048 pixels with DDERR_INVALIDOBJECT,
