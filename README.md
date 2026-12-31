@@ -21,7 +21,8 @@ Fixes for the PC version of **A2 Racer 4**:
 - with the 3D card off, the race no longer stops at once on Windows 11 with "could set entries";
 - the T key, which makes your racer call out a remark, now works for Barbarally too, and Tommy and James have all of theirs;
 - a race with De Schaduw's truck, the car of Davilex's car update, no longer overwrites the police radio's memory, which could stop the race;
-- cars that drive a fixed route when you get near, such as the police cars that jump off the ramps on the highway, now stay on their route and make it up the ramp.
+- cars that drive a fixed route when you get near, such as the police cars that jump off the ramps on the highway, now stay on their route and make it up the ramp;
+- normal traffic trips far less over the seams between the triangles of the road, which could leave a car on its side or roof on an empty road.
 
 They consist of a patched `spel.dat` executable module that holds these fixes, small patches to `menu.exe` for the CD check and the long uptime and to `A2Racer4.exe` for the wait before the menu, and an automatic patcher called `A2Racer4Fixes`, for 64-bit and 32-bit Windows and Linux, that applies them to the game folder you choose. You run the patcher once.
 
@@ -122,7 +123,21 @@ These cars are now kept on the line to the next point of their route, and their 
 
 This goes for all cars of this kind on every stage. Normal traffic, the police that chase you and your opponents are not changed.
 
+**Corrected in v1.5.11:** on the second stage this fix made the cars that start close to their ramp rear up on the spot and go over after their jump. The nose is now only held up for a car that already holds its speed, which is the case it was made for. The highway cars still make their jumps.
+
 The details are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-21-cars-on-a-fixed-path).
+
+## Traffic that falls over (v1.5.11)
+
+Now and then a car of the normal traffic lies on its side or roof on an empty stretch of road, or goes over ahead of you with nothing near it. It stands out on the Bodensee stage.
+
+This also looked like something the higher frame rate had caused, and it isn't: the original physics do it at 30 frames per second at least as often. Traffic has no wheels. It is a box that slides over the road on its corners, and the road is a row of loose triangles. When a corner of the box goes from one triangle to the next, the physics engine sometimes sees the edge of that next triangle as something the car drives into, although the road goes on flat. The car gets a jolt as from a kerb: it loses part of its speed, the nose comes up, it rolls, and about one time in five it ends up over. Nothing in the game puts fallen traffic back, so it stays there until you have driven on.
+
+A corner that is above a triangle of the ground and touches its edge is now treated as lying on that triangle. The edges of walls, steep banks and steps are left alone. On Bodensee, traffic that drives by itself got about a quarter of the jolts it got before, at 240 and at 30 frames per second.
+
+This goes for every stage and every car. **Traffic can still fall over**: where the road has a real fold, step or sharp crest, where a car cuts a bend and touches a steep bank, and after a crash. In the test 9 of 242 cars fell over before and 7 of 327 after, too few to be sure of, so see this as fewer jolts, not as the end of fallen traffic.
+
+The details are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-22-traffic-that-trips-over-the-road).
 
 ## Long uptime (v1.5.3)
 
@@ -305,6 +320,7 @@ The original game is built around 4:3 display modes. Forcing another shape makes
 17. **The T key:** see [The T key](#the-t-key-v158).
 18. **The truck's log:** see [The truck](#the-truck-v159).
 19. **Cars on a fixed route:** see [Cars on a fixed route](#cars-on-a-fixed-route-v1510).
+20. **Traffic that falls over:** see [Traffic that falls over](#traffic-that-falls-over-v1511).
 
 ## How the HUD moves
 
@@ -353,6 +369,7 @@ To install by hand instead: back up `spel.dat`, `menu.exe` and `A2Racer4.exe`, a
 - The v1.5.2 frame rate fixes were checked in-game by the author before the release. Under Wine with software rendering they were measured again for v1.5.3, at exact limits of 15, 30, 60, 120, 165 and 240 frames per second, with a bot and with test placements, and ran on all nine stages for 150 seconds each at the limit of 240. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-13-what-still-counted-frames).
 - The v1.5.6 fixes were found and tested on Windows 11 Pro build 26300 with a Radeon RX 6700 XT and a 2560x1440 display, with a build from before the Z-buffer retry: the race ran at 1920x1080, and with the 3D card off at 640x480 with 8-bit color. The author started the game through the launcher there and found that the race looks right. In a Windows 11 VM at 2560x1440, v1.5.5 stopped with "pointer is not a dd object". The final v1.5.6, written there by the 64-bit patcher, chose 1920x1080, went back to a 16-bit Z-buffer as that VM needs, and ran the race with its 3D view and HUD in place. With the 3D card off, the earlier build got past the "could set entries" that stopped the original game there. Under Wine 11.20 the race ran at a 1024x768 and a 2560x1440 desktop. A test copy that refuses sizes above 2048, the way Windows 11 does, ran it at 1920x1080, and one whose 3D device refuses the deeper Z-buffer ran it with 16 bits. All four patchers write the same files; the 32-bit one also did on Windows 98 SE in a VM, before the Z-buffer retry. Not tested: Windows 10 on a display above 2048 pixels.
 - The v1.5.7 unlock was checked in a Windows 11 VM at 2560x1440, where the game then set that mode and asked for its 3D device at that size; the VM's display adapter had too little video memory for the hardware device there, so the race ran in software, while at a fixed 2560x1080 the hardware device drew the race. The assembled code was also run under Wine against the Windows 10 `d3dim.dll` and `d3dim700.dll`, where it changes 2 places in each. Under Wine the modules don't exist and the race starts as before. The hardware device at 2560x1440 on a real graphics card is still to be checked by the author.
+- The v1.5.11 fixes were tested under Wine 11.20 with software rendering, with a tool that reads the cars from the game's memory. Traffic: 24 races of two minutes on Bodensee with the player standing still, at 240 and 30 frames per second: 21 jolts in 10263 car-seconds, against 65 in 8228 in v1.5.10, and 7 of 327 cars fell over against 9 of 242. Cars on a fixed route: the second stage and the highway at 60 frames per second, 2 and 4 runs. Not tested on Windows, not on the other stages, and not with a player driving through the traffic.
 - The v1.5.10 fix for cars on a fixed route was tested under Wine 11.20 with software rendering, on the highway stage, with a tool that reads the cars from the game's memory. In v1.5.9 neither police car got up its ramp in 3 runs, at 30, 60 and 240 frames per second, nor with the original physics. In v1.5.10 both did in 7 of 7 runs at those rates. Only that stage was run, and real Windows is still to be checked by the author. All four patchers write the same files, and an upgrade from v1.5.9 works. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-21-cars-on-a-fixed-path).
 - The v1.5.9 truck fix was tested under Wine 11.20 with software rendering, on a copy of the game with the car update: a race with the truck on the Country etappe, gas held, and a tool that reads the game's memory. v1.5.8 wrote into the police radio's memory within 70 seconds; v1.5.9 wrote nothing there in 190 seconds of the same race. The crash itself was not reproduced on Windows or under Wine; it was found and checked in the web port, which runs the same game code. All four patchers write the same files, and an upgrade from v1.5.8 works.
 - The v1.5.8 T key fix was tested under Wine 11.20 with software rendering, with a tool that presses T and one that reads the game's memory: as Barbarally the game went from 0 to 3 remarks and played each for the length of its sound, with and without opponents, and Tommy played his. v1.5.7 served as "before", since the original `spel.dat` doesn't reach a race under Wine. Nobody listened to those runs, and a real chase stage and real Windows are still to be checked by the author. All four patchers write the same files. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-19-the-t-key).

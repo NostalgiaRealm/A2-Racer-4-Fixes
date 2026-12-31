@@ -128,6 +128,8 @@ CONTACT_RECHECK   equ 0x60              ; byte in a contact: is it still over it
 CONTACT_STATE_CONTINUE equ 0x505ccc
 REMOVE_CONTACTS   equ 0x4f2910          ; ecx = object, 1 on the stack
 MOVE_OBJECT_CONTINUE equ 0x4f3136
+CONTACT_NORMAL_CONTINUE equ 0x505f3c
+CORNER_IN_WORLD   equ 0x50a110          ; FUN_0050A110: edge, its object's frame, result (3 doubles)
 WAYPOINT_UNLINK   equ 0x4a7020          ; car; takes it off the list of the waypoint it is on
 WAYPOINT_TABLE    equ 0x715eb8
 WAYPOINT_COUNT    equ 0x715ebc
@@ -2014,6 +2016,10 @@ passing_text: db "COPRADIO: passing remarks of racers 0 to 6: %d %d %d %d %d %d 
 ; the point lies more than PATH_CLIMB above the car, hold the nose up to PATH_NOSE_UP: a
 ; push up at the front and the same push down at the rear, by how far the nose is below
 ; that. On the ramp itself the nose is above it and nothing is pushed.
+; Since v1.5.11 only for a car that holds its speed: one that drives PATH_ROLL or faster
+; with the gas under PATH_GAS. On the second stage the cars start close to their ramps:
+; this push made them rear up on the spot, and tipped them during their run-up at full
+; gas, where the thrust holds the nose up by itself.
 ; Then go on in FUN_00415E40.
 path_guide:
     push esi
@@ -2090,7 +2096,15 @@ path_guide:
     fstp st0
     fstp st0
     fstp st0                            ; PUSH_CAR wants the whole stack of the processor
+    mov eax, [edi+4]                    ; the gas, a float of 0 to 100
     xor edi, edi                        ; the push up at the front: none so far
+    cmp eax, 0x42480000                 ; PATH_GAS, 50: floats above 0 compare like integers
+    jge .push                           ; getting up to speed: the thrust holds the nose up by itself
+    fld dword [esi+0xc4]                ; the speed along the nose
+    fcomp dword [path_roll]
+    fnstsw ax
+    sahf
+    jb .push                            ; standing or just setting off: the push would lift the car on the spot
     fld dword [ebp+4]
     fsub dword [ebx+0x54]
     fcomp dword [path_climb]            ; how far the point lies above the car
@@ -2148,6 +2162,172 @@ path_guide:
 path_climb:   dd 20.0                   ; PATH_CLIMB, in the game's units, a tenth of a metre
 path_nose_up: dd 0.2                    ; PATH_NOSE_UP, the height of the nose per unit of length
 path_nose:    dd 40.0                   ; the push per unit of mass, per unit of nose height
+path_roll:    dd 10.0                   ; PATH_ROLL, the speed from which the nose is held up
+
+; Jumps here from FUN_00505CC0 at 0x505F33, once it has worked out where and in which direction
+; the two bodies of a contact touch: esi = that result, with the direction at +0 and the first
+; friction direction at +0x80, edi = the contact, and on the stack at +0x34 the edge of the
+; second body and at +0x54 what CORNER_IN_WORLD needs for that body.
+; The game gives the engine each triangle of the track as a body part of its own, a flat
+; plate with nothing next to it. Traffic, a box without wheels, slides over the road on its
+; corners. When a corner comes to the next triangle of the same flat road, the nearest part
+; of that triangle is its edge, and for a corner against an edge the engine takes the line
+; from the edge to the corner as the direction of the contact: not up, but tilted, mostly
+; back along the road. The car is then stopped by an edge that isn't there. In one physics
+; step it loses 3 to 5 of its speed and gets 2 to 3 upwards, it rolls and turns, and about
+; one time in five it ends on its side or roof. The original game does this at 25 frames
+; per second too.
+; For a corner against an edge of a body that can't move, when the triangle of that edge is
+; ground (no steeper than 45 degrees) and the corner is on or above its plane, use the
+; direction straight down into that triangle, as for a corner on the triangle itself. The
+; gap stays the distance to the edge, and the engine drops a contact at a gap of 0.045, so
+; this reaches no further than 4.5 mm around a triangle. The edge of a wall, a steep bank
+; or the riser of a step stays a real edge, as the flat bottom of a car has to be able to
+; ride up over the top of a low step, and so does an edge that sticks up above the corner.
+seam_normal:
+    cmp byte [edi+0x16], 0              ; the first body touches with a corner
+    jne .done
+    cmp byte [edi+0x2a], 1              ; the second with an edge
+    jne .done
+    mov eax, [edi+0x24]
+    mov eax, [eax+0xa4]
+    test byte [eax], 0x0c               ; and can't move: the track
+    jz .done
+    pushad
+    sub esp, 108                        ; three corners as doubles, then a, b and n as floats
+    mov ebx, [esp+108+32+0x34]
+    and ebx, 0xfffffff0                 ; the triangle of that edge: its three edges are at +4
+    lea ebp, [esp+108+32+0x54]
+    xor esi, esi
+.corner:
+    lea eax, [esi*2+esi]
+    lea eax, [esp+eax*8]
+    push eax
+    push ebp
+    lea eax, [ebx+esi*4+4]
+    push eax
+    mov eax, CORNER_IN_WORLD
+    call eax
+    add esp, 12
+    inc esi
+    cmp esi, 3
+    jb .corner
+    mov esi, [esp+108+4]                ; the result again, from the pushad
+    xor ecx, ecx
+.sides:                                 ; a = second corner - first, b = third - first
+    fld qword [esp+ecx*8+24]
+    fsub qword [esp+ecx*8]
+    fstp dword [esp+ecx*4+72]
+    fld qword [esp+ecx*8+48]
+    fsub qword [esp+ecx*8]
+    fstp dword [esp+ecx*4+84]
+    inc ecx
+    cmp ecx, 3
+    jb .sides
+    fld dword [esp+76]                  ; n = a x b
+    fmul dword [esp+92]
+    fld dword [esp+80]
+    fmul dword [esp+88]
+    fsubp st1, st0
+    fstp dword [esp+96]
+    fld dword [esp+80]
+    fmul dword [esp+84]
+    fld dword [esp+72]
+    fmul dword [esp+92]
+    fsubp st1, st0
+    fstp dword [esp+100]
+    fld dword [esp+72]
+    fmul dword [esp+88]
+    fld dword [esp+76]
+    fmul dword [esp+84]
+    fsubp st1, st0
+    fstp dword [esp+104]
+    fld dword [esp+96]
+    fmul st0, st0
+    fld dword [esp+100]
+    fmul st0, st0
+    faddp st1, st0
+    fld dword [esp+104]
+    fmul st0, st0
+    faddp st1, st0
+    fsqrt                               ; its length
+    ftst
+    fnstsw ax
+    sahf
+    jbe .flat                           ; a triangle without a surface: leave the contact as it is
+    fld dword [esp+100]
+    fdiv st0, st1                       ; how far the triangle's direction is from level: 1 is flat ground
+    fld st0
+    fabs
+    fcomp dword [seam_floor]
+    fnstsw ax
+    sahf
+    jb .wall                            ; steeper than 45 degrees: a wall or a bank, its edge is a real one
+    ftst
+    fnstsw ax
+    fstp st0
+    fld1
+    fdivrp st1, st0                     ; 1 / length
+    sahf
+    jae .side                           ; the engine's y axis points down, and so does the direction of
+    fchs                                ; a body that lies on the ground
+.side:
+    fld qword [esi+0x20]                ; the corner itself
+    fsub qword [esp]
+    fmul dword [esp+96]
+    fld qword [esi+0x28]
+    fsub qword [esp+8]
+    fmul dword [esp+100]
+    faddp st1, st0
+    fld qword [esi+0x30]
+    fsub qword [esp+16]
+    fmul dword [esp+104]
+    faddp st1, st0
+    fmul st0, st1                       ; how far the corner is into the ground of that triangle
+    ftst
+    fnstsw ax
+    fstp st0
+    sahf
+    ja .flat                            ; under its plane: the edge sticks up in front of the corner, a real one
+    xor ecx, ecx
+.normal:
+    fld dword [esp+ecx*4+96]
+    fmul st0, st1
+    fstp dword [esi+ecx*4]
+    inc ecx
+    cmp ecx, 3
+    jb .normal
+    fstp st0
+    fld dword [esi+0x80]                ; keep the friction direction square to the new one;
+    fmul dword [esi]                    ; the engine makes it length 1 again after this
+    fld dword [esi+0x84]
+    fmul dword [esi+4]
+    faddp st1, st0
+    fld dword [esi+0x88]
+    fmul dword [esi+8]
+    faddp st1, st0
+    xor ecx, ecx
+.friction:
+    fld dword [esi+ecx*4]
+    fmul st0, st1
+    fsubr dword [esi+ecx*4+0x80]
+    fstp dword [esi+ecx*4+0x80]
+    inc ecx
+    cmp ecx, 3
+    jb .friction
+    jmp .flat
+.wall:
+    fstp st0
+.flat:
+    fstp st0
+    add esp, 108
+    popad
+.done:
+    mov ecx, [ebp+8]                    ; the two instructions the jump replaced
+    fld dword [ecx+0xa0]
+    push CONTACT_NORMAL_CONTINUE
+    ret
+seam_floor:   dd 0.7                    ; the least a triangle must face up or down to count as ground
 
 ; ---------------------------------------------------------------------------------------
 ; Third part: the redirected call in the SetEntries wrapper, at VA 0x4C9EF7, file 0xC9EF7.

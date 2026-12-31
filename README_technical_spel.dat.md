@@ -1271,7 +1271,7 @@ The same happened with the physics engine's precision forced to 53 and to 24 bit
 The call at `0x00416568` goes to `path_guide`, in the second part of the added code, which ends by jumping to `FUN_00415E40`. For an upright car that still has a point to drive to, more than 1 unit away:
 
 1. **Stay on the line.** It takes the part of the car's speed that runs across the line to the next point and pushes against it at the middle of the car, by the frame's share of part 9 (all of it per 1/25 s). A push there turns nothing. With `d` the horizontal direction to the point and `v` the speed: push = −mass × (v<sub>z</sub>d<sub>x</sub> − v<sub>x</sub>d<sub>z</sub>) / |d|² × (−d<sub>z</sub>, 0, d<sub>x</sub>).
-2. **Nose up before a climb.** While the next point lies more than 20 units (2 m) above the car, and the nose is lower than 0.2 (11.5°), it pushes up at 15 units ahead of the middle and down by the same amount 15 units behind it: mass × 40 × (0.2 − the nose's height per unit of length), by the frame's share, of which the game's push routine `FUN_004A9830` applies a tenth. On the ramp the nose is above that and nothing is pushed. A path on level ground never gets this push.
+2. **Nose up before a climb.** While the next point lies more than 20 units (2 m) above the car, the car drives 10 or faster with its gas under 50 (since v1.5.11, see below), and the nose is lower than 0.2 (11.5°), it pushes up at 15 units ahead of the middle and down by the same amount 15 units behind it: mass × 40 × (0.2 − the nose's height per unit of length), by the frame's share, of which the game's push routine `FUN_004A9830` applies a tenth. On the ramp the nose is above that and nothing is pushed. A path on level ground never gets this push.
 
 This applies to every car that `FUN_004161D0` drives, on every stage. Traffic in the lanes, the police that chase the player and the opponents are driven by other code and are not changed.
 
@@ -1290,13 +1290,137 @@ The runs were at limits of 30 (2), 60 (2) and 240 (1) FPS with the new code in a
 
 Another car of the same stage, path 5 with three points on level ground, at a 60 FPS limit: in v1.5.9 it ends 30 units beside the last point of its path with the steering still turned far, in v1.5.10 4.5 units from it with the steering near 0. It stops 4.1 s after the trigger in both.
 
+### Corrected in v1.5.11: the ramps of the second stage
+
+The web port's session ran all fixed paths of all stages in its headless race and found that v1.5.10 made cars on the second stage (`etappe1.pth`) go over that didn't before. Under Wine, at a 60 FPS limit, with the player driving into the trigger sections from `startchunk=50` and `162`:
+
+| | Without part 21 | v1.5.10 | v1.5.11 |
+|---|---|---|---|
+| Path 0 car, on its wheels at the end | 2 of 2 | 0 of 2 | 2 of 2 |
+| Path 2 car, on its wheels at the end | 2 of 2 | 1 of 2, both went over on the way | 1 of 2 |
+| Path 6 car, on its wheels at the end | 1 of 2 | 1 of 2, both went over on the way | 1 of 2 |
+| Height a car gains while it still stands | 0 | 8 to 12 units | 0 |
+
+These cars start 60 to 280 units from a ramp whose top is 30 or more above them, so the nose push of step 2 worked from the moment they were triggered. It lifted a standing car 8 to 12 units off the road, and it kept pushing during the run-up at full gas, where the thrust already holds the nose up. The push was made for one case: a car that holds its speed on the level before a ramp, with the gas off and the nose down. So it now needs a speed of 10 or more (`path_roll`) and the gas under 50. The gas of a car that holds its speed goes to 0 and creeps up from there, a car that is still getting up to speed has it at 100.
+
+Two narrower tries failed: with only the gas under 0 the highway's path 6 car stopped at the foot of its ramp again, 4 of 4, because its gas isn't 0 for long; with only the speed the path 0 and path 6 cars of the second stage went over in 4 of 4, pushed during their run-up.
+
+The highway stage with v1.5.11, 4 runs: both cars reach the end of their path and pass the top of their ramp in 4 of 4, highest point 199 to 206 and 200 to 206.
+
+The web port's session ran the same rule in a copy of the port, which runs the game's code as WebAssembly: 60 ticks per second, the paths started by hand, no player near. Cars that went over or never got to the end of their path, of 20 start moments, without part 21, with the v1.5.10 rule and with this one:
+
+| Car | Without part 21 | v1.5.10 rule | v1.5.11 rule |
+|---|---|---|---|
+| Second stage, path 0 | 4 | 14 | 1 |
+| Second stage, path 2 | 0 | 20 | 1 |
+| Second stage, path 6 | 0 | 20 | 7 |
+| Second stage, path 15 | 4 | 8 | 1 |
+| Second stage, path 21 | 14 | 14 | 17 |
+| Highway, path 6 | 20 | 4 | 5 |
+| Highway, path 7, landings included | 10 | 11 | 13 |
+
+Over all stages with paths, 650 cars: never at the end of their path 71, 23 and 19; over on the path 53, 31 and 27; over after the end 36, 68 and 44. Two cars are still worse off than without part 21: path 6 of the second stage (7 of 20 against 0), and path 2 of the third stage (7 of 10 against 0 with either rule), which the push towards the line sends into something 25 units past its last point.
+
 ### What this doesn't establish
 
+- Under Wine the second stage has two runs per car and version, which is too few for rates: read that table as "the rearing up is gone", not as more. The rates come from the port, whose cars were started by hand and not by a player driving into their section. The other stages weren't run under Wine.
 - Real Windows: tested under Wine only. Whether a body that wakes up slides the same way there wasn't measured. The web port, which runs the same game code as WebAssembly, doesn't show that slide in its headless test; why is unknown.
 - How the cars land. After the jump, 10 of the 14 cars came to rest on their wheels and the others on their side or roof. That part is left to the physics.
 - The other stages: only the highway stage was run. The other paths were read from the `.pth` files, not driven.
-- Traffic and chasing police that fall over, which the report also mentions in general: not reproduced and not looked at.
+- Traffic that falls over, which the report also mentions in general: that is [part 22](#patch-part-22-traffic-that-trips-over-the-road).
 - What the developers saw in 2000. The original at 25 FPS on Windows 98 wasn't run; the web port's test with the original pushes at 20, 25, 30 and 60 steps per second has each car fail at some of those rates and pass at others.
+
+## Patch part 22: traffic that trips over the road
+
+[Issue 5](https://github.com/NostalgiaRealm/A2-Racer-4-Fixes/issues/5) also said, in general, that traffic ends up fallen over, and took it for physics that need a moment to settle at a high frame rate. The author has seen it too, most of all on the Bodensee stage: a car of the normal traffic on its side or roof on a straight road, with nothing near it.
+
+### Traffic and the road
+
+- **Traffic** (callback `FUN_00421F50`) has no wheels. Its body is one convex shape around all points of its model (`FUN_004A79D0`, `FUN_004A9130`), which slides over the road on its lowest corners. `FUN_00428950` pushes it along on every frame, while the car is upright (`up.y` of 0.9 or more). Nothing puts a fallen car back: the checks and resets of parts 11 and 12 are for the player, the opponents and the police, and the game only gives a traffic slot a new place once its car is out of sight.
+- **The road.** `FUN_004ABA30` builds one fixed body per section from the `.rmp` file: the road, the land beside it and the rails, two triangles per polygon. Every triangle goes to the physics engine (Ipion) as a part of its own, a flat plate with two sides and nothing next to it.
+
+### What goes wrong
+
+Measured on Bodensee with the player standing still at the start and traffic driving by itself, read from the game's memory on every physics step with `tools/carlog.c`.
+
+A car that drives alone, hundreds of units from the player and from any other car, gets a jolt in **one physics step**: it loses 3 to 5 of its speed along its nose (of 17 to 22) and gets 2 to 2.8 upwards. It then rolls at some 3.6 rad/s and turns, the steering of its driver goes to its limit, and within 0.3 to 0.5 s it is either back on the road or over. Once `up.y` is under 0.9 the pushes stop and it stays where it is. Jolts come back at the same spots, and the road there is flat: triangles in one plane whose corners match exactly, with no rail within 40 units.
+
+Recorded inside the engine, at the point where it has worked out a contact (`0x00505F33` in `FUN_00505CC0`), a car on the road has three or four contacts of the kind *corner on a triangle*, each with the direction straight up and a gap of 0.010 to 0.020 (the engine's unit is 10 of the game's). In the step of a jolt one more contact appears, of the kind ***corner against an edge***, at a gap of 0.0107, with the same road triangles around it:
+
+| Contact | Direction (x, up, z) | Gap |
+|---|---|---|
+| corner on a triangle, 4 of them | 0.00, 1.00, 0.00 | 0.010 to 0.021 |
+| corner against an edge, new in this step | −0.21, 0.96, 0.16, and −0.39, 0.88, 0.29 when worked out again in the same step | 0.0107, then 0.0161 |
+
+For a corner against an edge (`FUN_005055C0`) the engine takes the direction from the edge's line to the corner. The corner is on its way from one triangle to the next, in the same plane, a hair above it. To the engine that next triangle is a loose plate, so the nearest part of it is its edge, and the car's corner runs into that edge from the side. The contacts that were recorded around jolts had a direction 53° to 67° off vertical, pointing back along the car's nose for 0.80 to 0.92 of their length. The car is stopped by an edge that isn't there.
+
+A corner against an edge is rare next to the other kinds, which is why most cars pass most seams. Two more kinds of jolt showed up that are no fault: a real fold in the road (section 325 of Bodensee, where a corner of the road lies 12 units lower than its neighbours) and a car that cuts a bend and touches the steep land beside it (sections 65 and 346).
+
+It is not the frame rate, and not this patch. Twelve races of two minutes each, with different start sections:
+
+| Build | Car-seconds | Jolts | Per 1000 car-seconds | Cars that fell over |
+|---|---|---|---|---|
+| v1.5.10, 240 FPS limit | 3337 | 25 | 7.5 | 1 of 97 |
+| v1.5.10, 30 FPS limit | 4891 | 40 | 8.2 | 8 of 145 |
+| v1.5.10 at 30 FPS with the pushes and contact code of parts 9, 11, 12 and 21 put back to the original's | 5307 | 57 | 10.7 | 12 of 164 |
+
+A jolt here is a lone car that loses 3.5 or more of its speed within two samples of 50 ms.
+
+### The fix
+
+At `0x00505F33` all four kinds of contact come together, with the direction and the place worked out. The two instructions there (`8B 4D 08`, `D9 81 A0 00 00 00`) become a jump to `seam_normal`, in the second part of the added code, which runs them at its end and goes on at `0x00505F3C`.
+
+For a contact where the first body touches with a corner (byte `+0x16` of the contact is 0), the second with an edge (byte `+0x2A` is 1), and the second body can't move (bits `0x0C` of the first byte of its core), it:
+
+1. gets the three corners of the triangle that the edge belongs to, in the world, with the engine's own `FUN_0050A110`, and from them the direction straight out of that triangle;
+2. leaves the contact as it is when that triangle is steeper than 45° (the up or down part of its direction is under 0.7, `seam_floor`): a wall, a steep bank, or the riser of a step;
+3. leaves it as it is too when the corner is under the plane of that triangle: then the edge sticks up in front of the corner, and is a real one;
+4. otherwise puts that direction in place of the direction from the edge, pointing down, as for a body that lies on the triangle. The engine's directions run from the first body to the second and its y axis points down;
+5. takes the part along that direction out of the first friction direction. The engine brings that back to length 1 right after, and makes the second one from the two.
+
+The gap stays the distance to the edge. The engine drops a contact at a gap of 0.045, so this changes nothing further than 4.5 mm from a triangle. Contacts between two bodies that both move, and the other kinds of contact, are untouched. It holds for every body: traffic, police, opponents, the player's body and loose objects. Wheels are balls to the engine and never come here with a corner.
+
+Simpler versions were tried first in the running game and dropped:
+
+- **Every triangle, on the side of the body's centre.** Jolts went from 7.5 to 1.1 per 1000 car-seconds, but it made new falls. Section 374 of Bodensee has a step of 2 units in the road with an upright sliver of a triangle as its riser: a car's flat bottom rides up over the top edge of that sliver, and with the sliver's own direction that edge became a wall. And a car placed across the seam of sections 107 and 108 stood still for 3 s at full gas and then sank through the road.
+- **The side of the body's centre** also fails at a crest. Where a flat stretch ends in a drop of 20° (section 399 to 400), the centre of a car that comes to the edge is below the plane of the triangle that goes down, so the contact pointed up: the car went from 17.5 to 3.6 in one step.
+- **Ground triangles only, without the check of step 3.** Jolts 2.4 and 1.9 per 1000 car-seconds at 240 and 30 FPS. Not shown to be wrong by a measurement: the check was added by reasoning. At the seam of sections 399 and 400 an edge of the land lies 0.3 to 0.7 units above the road, and cars run into it hard, in v1.5.10 as well. Without the check a corner that comes to such an edge from below would slip under that triangle.
+
+### Measurements
+
+Wine 11.20 with software rendering, 1024x768, Bodensee, the player standing still, the same twelve start sections as above.
+
+| Build | Car-seconds | Jolts | Per 1000 car-seconds | Cars that fell over |
+|---|---|---|---|---|
+| v1.5.10, 240 FPS limit | 3337 | 25 | 7.5 | 1 of 97 |
+| v1.5.11, 240 FPS limit | 5149 | 14 | 2.7 | 4 of 161 |
+| v1.5.10, 30 FPS limit | 4891 | 40 | 8.2 | 8 of 145 |
+| v1.5.11, 30 FPS limit | 5114 | 7 | 1.4 | 3 of 166 |
+
+In v1.5.10 the jolts of these 24 races, and of 24 more of 75 s, were spread over some 60 sections of the stage. In v1.5.11 the 21 that are left are at 14 sections, and each one that was looked at has a cause in the level itself:
+
+- sections 345 and 346, 8 of the 21: cars cut the bend and touch the steep land on the inside;
+- section 325: the fold in the road;
+- sections 374 and 375: a step of 2 units in the road;
+- a crest where the road goes from 5° up to 11° down (sections 406 to 405), where a car lost 12 of its speed in one step with only upright contacts in the recording;
+- once a loose object beside the road, and once the player's car.
+
+**Cars still fall over.** The jolts went down to a quarter, the cars that fell by less: 9 of 242 in v1.5.10 against 7 of 327 in v1.5.11, which is too few to be sure of. Of the 7, 2 fell at the bank of section 346, 1 at the step of section 374, 1 against the player, 2 on the flat stretch of sections 427 and 438 where the cause wasn't found, and 1 was put by the game on a spot in section 360 from where it steers off the road within 3 s; the same happens at a spot in section 410, in v1.5.10 as well.
+
+The flat stretch was run again to see whether the new code causes those falls. It doesn't: from start section 390 a car spins out there some 33 to 38 s into the race in about half of the races, 5 cars in 2323 car-seconds in v1.5.10 and 5 in 1313 in v1.5.11. Why wasn't looked into.
+
+These numbers are from a test copy with the code of this part as released; the file that the v1.5.11 patcher writes differs from it only in part 21, and gave 2 jolts in 1323 car-seconds (1.5 per 1000) in four more races.
+
+The recording with every contact per physics step was repeated with the new code, four races of 150 s around section 400: two hard hits, the crest and the loose object above, and no jolt at a flat seam.
+
+### What this doesn't establish
+
+- Real Windows: tested under Wine only.
+- The player driving through the traffic. Two races with the gas held down gave nothing to compare: a blind driver crashes in both versions. The other stages weren't run for this part.
+- The original game at 25 FPS on Windows 98 wasn't run. The row with the original pushes still has this patch's clock.
+- Cars can still fall over, as the measurements show. This takes away the jolts at flat seams and at crests and dips where the corner is above the next triangle, nothing else. A car that does fall still stays there until it is out of sight.
+- Crests. A corner that comes to a triangle that drops away is under that triangle's plane until it is past the edge, so the contact is left as it was there. A drop of a few degrees is covered within a few millimetres of the edge, a sharp crest is not.
+- Why a jolt is that strong. About half of the jolts in v1.5.10 had no tilted contact in the recording at all. Most of those are gone as well, so they come from the same contact, but the step in which the engine turns it into that much speed wasn't traced.
 
 ## All added and changed bytes
 
@@ -1428,9 +1552,9 @@ D7 23 3D 00 00 80 37 0A D7 23 3C 89 88 88 3B 00 00 10 40 00 00 00 3F 00
 
 After it, at `0x175FF0`, come two 32-bit values: a fixed width and height, or `0` and `0` to follow the display.
 
-The display size check of part 17, the palette check of part 18, the Z-buffer retry of part 8, the list of part 19 and the path cars of part 21 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. NASM pads that code with zero bytes to a multiple of 4; at 2136 bytes it needs none.
+The display size check of part 17, the palette check of part 18, the Z-buffer retry of part 8, the list of part 19, the path cars of part 21 and the road seams of part 22 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. NASM pads that code with zero bytes to a multiple of 4; at 2136 bytes it needs none.
 
-2136 bytes at `0x18C470`:
+2584 bytes at `0x18C470`:
 
 ```text
 55 53 E8 75 01 00 00 85 C0 0F 85 67 01 00 00 68 27 5F 57 00 FF 15 A0 60
@@ -1507,21 +1631,40 @@ B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
 72 6B 73 20 6F 66 20 72 61 63 65 72 73 20 30 20 74 6F 20 36 3A 20 25 64
 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00 56 57 53 55
 8B 74 24 14 8B 7C 24 18 69 F6 F0 00 00 00 03 35 50 5E 71 00 8B 47 F0 69
-C0 40 03 00 00 8B 4F EC 3B 88 1C 9F 70 00 0F 8D 3D 01 00 00 C1 E1 04 8D
+C0 40 03 00 00 8B 4F EC 3B 88 1C 9F 70 00 0F 8D 58 01 00 00 C1 E1 04 8D
 AC 08 24 9F 70 00 8B 5E 24 69 DB A9 00 00 00 03 1D D0 B0 73 00 81 7B 24
-66 66 66 3F 0F 8C 17 01 00 00 83 EC 18 8D 4B 10 51 8D 8E BC 00 00 00 51
+66 66 66 3F 0F 8C 32 01 00 00 83 EC 18 8D 4B 10 51 8D 8E BC 00 00 00 51
 8D 4C 24 08 51 B9 A0 42 4B 00 FF D1 83 C4 0C D9 45 00 D8 63 50 D9 45 08
 D8 63 58 D9 C0 DC C8 D9 C2 DC C8 DE C1 D8 15 18 63 57 00 DF E0 9E 73 0E
-83 C4 18 DD D8 DD D8 DD D8 E9 CB 00 00 00 D9 04 24 D8 CA D9 44 24 08 D8
+83 C4 18 DD D8 DD D8 DD D8 E9 E6 00 00 00 D9 04 24 D8 CA D9 44 24 08 D8
 CC DE E1 D8 F1 D8 B6 B0 00 00 00 D8 0D 58 63 57 00 E8 78 8D FE FF DE C9
 D9 E0 D9 C0 D8 CC D9 5C 24 08 D8 CA D9 E0 D9 1C 24 31 C0 89 44 24 04 89
-44 24 0C 89 44 24 10 89 44 24 14 DD D8 DD D8 DD D8 31 FF D9 45 04 D8 63
-54 D8 1D BB CC 58 00 DF E0 9E 72 2C D9 05 BF CC 58 00 D8 63 34 D9 E4 DF
-E0 9E 76 1A D8 0D C3 CC 58 00 D8 B6 B0 00 00 00 E8 19 8D FE FF DE C9 50
-D9 1C 24 5F EB 02 DD D8 89 F1 B8 30 98 4A 00 FF D0 85 FF 74 34 68 00 00
-70 C1 6A 00 6A 00 6A 00 8D 87 00 00 00 80 50 6A 00 89 F1 B8 30 98 4A 00
-FF D0 68 00 00 70 41 6A 00 6A 00 6A 00 57 6A 00 89 F1 B8 30 98 4A 00 FF
-D0 5D 5B 5F 5E 68 40 5E 41 00 C3 00 00 A0 41 CD CC 4C 3E 00 00 20 42 00
+44 24 0C 89 44 24 10 89 44 24 14 DD D8 DD D8 DD D8 8B 47 04 31 FF 3D 00
+00 48 42 7D 4E D9 86 C4 00 00 00 D8 1D E2 CC 58 00 DF E0 9E 72 3D D9 45
+04 D8 63 54 D8 1D D6 CC 58 00 DF E0 9E 72 2C D9 05 DA CC 58 00 D8 63 34
+D9 E4 DF E0 9E 76 1A D8 0D DE CC 58 00 D8 B6 B0 00 00 00 E8 FE 8C FE FF
+DE C9 50 D9 1C 24 5F EB 02 DD D8 89 F1 B8 30 98 4A 00 FF D0 85 FF 74 34
+68 00 00 70 C1 6A 00 6A 00 6A 00 8D 87 00 00 00 80 50 6A 00 89 F1 B8 30
+98 4A 00 FF D0 68 00 00 70 41 6A 00 6A 00 6A 00 57 6A 00 89 F1 B8 30 98
+4A 00 FF D0 5D 5B 5F 5E 68 40 5E 41 00 C3 00 00 A0 41 CD CC 4C 3E 00 00
+20 42 00 00 20 41 80 7F 16 00 0F 85 84 01 00 00 80 7F 2A 01 0F 85 7A 01
+00 00 8B 47 24 8B 80 A4 00 00 00 F6 00 0C 0F 84 68 01 00 00 60 83 EC 6C
+8B 9C 24 C0 00 00 00 83 E3 F0 8D AC 24 E0 00 00 00 31 F6 8D 04 76 8D 04
+C4 50 55 8D 44 B3 04 50 B8 10 A1 50 00 FF D0 83 C4 0C 46 83 FE 03 72 E3
+8B 74 24 70 31 C9 DD 44 CC 18 DC 24 CC D9 5C 8C 48 DD 44 CC 30 DC 24 CC
+D9 5C 8C 54 41 83 F9 03 72 E4 D9 44 24 4C D8 4C 24 5C D9 44 24 50 D8 4C
+24 58 DE E9 D9 5C 24 60 D9 44 24 50 D8 4C 24 54 D9 44 24 48 D8 4C 24 5C
+DE E9 D9 5C 24 64 D9 44 24 48 D8 4C 24 58 D9 44 24 4C D8 4C 24 54 DE E9
+D9 5C 24 68 D9 44 24 60 DC C8 D9 44 24 64 DC C8 DE C1 D9 44 24 68 DC C8
+DE C1 D9 FA D9 E4 DF E0 9E 0F 86 A7 00 00 00 D9 44 24 64 D8 F1 D9 C0 D9
+E1 D8 1D 83 CE 58 00 DF E0 9E 0F 82 8C 00 00 00 D9 E4 DF E0 DD D8 D9 E8
+DE F1 9E 73 02 D9 E0 DD 46 20 DC 24 24 D8 4C 24 60 DD 46 28 DC 64 24 08
+D8 4C 24 64 DE C1 DD 46 30 DC 64 24 10 D8 4C 24 68 DE C1 D8 C9 D9 E4 DF
+E0 DD D8 9E 77 50 31 C9 D9 44 8C 60 D8 C9 D9 1C 8E 41 83 F9 03 72 F1 DD
+D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
+00 00 D8 4E 08 DE C1 31 C9 D9 04 8E D8 C9 D8 AC 8E 80 00 00 00 D9 9C 8E
+80 00 00 00 41 83 F9 03 72 E7 EB 02 DD D8 DD D8 83 C4 6C 61 8B 4D 08 D9
+81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 00
 ```
 
 | File offset | Original | Patched | What |
@@ -1643,6 +1786,7 @@ D0 5D 5B 5F 5E 68 40 5E 41 00 C3 00 00 A0 41 CD CC 4C 3E 00 00 20 42 00
 | `0x01BE40` | `75 EA` | `EB EA` | passing remarks |
 | `0x01B60F` | `E8 CC 07 00 00` | `E8 88 14 17 00` | passing remarks |
 | `0x016568` | `E8 D3 F8 FF FF` | `E8 D7 65 17 00` | path cars |
+| `0x105F33` | `8B 4D 08 D9 81 A0 00 00 00` | `E9 AE 6D 08 00 90 90 90 90` | road seams |
 | `0x012BFA` | `8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00` | `8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90` | section log |
 | `0x0C9EF7` | `6A 00 50 FF 51 18` | `50 E8 18 28 0C 00` | palette entries |
 | `0x000248` | `08 44 1C 00` | `00 50 1C 00` | data section size |
@@ -2026,21 +2170,40 @@ B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
 72 6B 73 20 6F 66 20 72 61 63 65 72 73 20 30 20 74 6F 20 36 3A 20 25 64
 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00 56 57 53 55
 8B 74 24 14 8B 7C 24 18 69 F6 F0 00 00 00 03 35 50 5E 71 00 8B 47 F0 69
-C0 40 03 00 00 8B 4F EC 3B 88 1C 9F 70 00 0F 8D 3D 01 00 00 C1 E1 04 8D
+C0 40 03 00 00 8B 4F EC 3B 88 1C 9F 70 00 0F 8D 58 01 00 00 C1 E1 04 8D
 AC 08 24 9F 70 00 8B 5E 24 69 DB A9 00 00 00 03 1D D0 B0 73 00 81 7B 24
-66 66 66 3F 0F 8C 17 01 00 00 83 EC 18 8D 4B 10 51 8D 8E BC 00 00 00 51
+66 66 66 3F 0F 8C 32 01 00 00 83 EC 18 8D 4B 10 51 8D 8E BC 00 00 00 51
 8D 4C 24 08 51 B9 A0 42 4B 00 FF D1 83 C4 0C D9 45 00 D8 63 50 D9 45 08
 D8 63 58 D9 C0 DC C8 D9 C2 DC C8 DE C1 D8 15 18 63 57 00 DF E0 9E 73 0E
-83 C4 18 DD D8 DD D8 DD D8 E9 CB 00 00 00 D9 04 24 D8 CA D9 44 24 08 D8
+83 C4 18 DD D8 DD D8 DD D8 E9 E6 00 00 00 D9 04 24 D8 CA D9 44 24 08 D8
 CC DE E1 D8 F1 D8 B6 B0 00 00 00 D8 0D 58 63 57 00 E8 78 8D FE FF DE C9
 D9 E0 D9 C0 D8 CC D9 5C 24 08 D8 CA D9 E0 D9 1C 24 31 C0 89 44 24 04 89
-44 24 0C 89 44 24 10 89 44 24 14 DD D8 DD D8 DD D8 31 FF D9 45 04 D8 63
-54 D8 1D BB CC 58 00 DF E0 9E 72 2C D9 05 BF CC 58 00 D8 63 34 D9 E4 DF
-E0 9E 76 1A D8 0D C3 CC 58 00 D8 B6 B0 00 00 00 E8 19 8D FE FF DE C9 50
-D9 1C 24 5F EB 02 DD D8 89 F1 B8 30 98 4A 00 FF D0 85 FF 74 34 68 00 00
-70 C1 6A 00 6A 00 6A 00 8D 87 00 00 00 80 50 6A 00 89 F1 B8 30 98 4A 00
-FF D0 68 00 00 70 41 6A 00 6A 00 6A 00 57 6A 00 89 F1 B8 30 98 4A 00 FF
-D0 5D 5B 5F 5E 68 40 5E 41 00 C3 00 00 A0 41 CD CC 4C 3E 00 00 20 42 00
+44 24 0C 89 44 24 10 89 44 24 14 DD D8 DD D8 DD D8 8B 47 04 31 FF 3D 00
+00 48 42 7D 4E D9 86 C4 00 00 00 D8 1D E2 CC 58 00 DF E0 9E 72 3D D9 45
+04 D8 63 54 D8 1D D6 CC 58 00 DF E0 9E 72 2C D9 05 DA CC 58 00 D8 63 34
+D9 E4 DF E0 9E 76 1A D8 0D DE CC 58 00 D8 B6 B0 00 00 00 E8 FE 8C FE FF
+DE C9 50 D9 1C 24 5F EB 02 DD D8 89 F1 B8 30 98 4A 00 FF D0 85 FF 74 34
+68 00 00 70 C1 6A 00 6A 00 6A 00 8D 87 00 00 00 80 50 6A 00 89 F1 B8 30
+98 4A 00 FF D0 68 00 00 70 41 6A 00 6A 00 6A 00 57 6A 00 89 F1 B8 30 98
+4A 00 FF D0 5D 5B 5F 5E 68 40 5E 41 00 C3 00 00 A0 41 CD CC 4C 3E 00 00
+20 42 00 00 20 41 80 7F 16 00 0F 85 84 01 00 00 80 7F 2A 01 0F 85 7A 01
+00 00 8B 47 24 8B 80 A4 00 00 00 F6 00 0C 0F 84 68 01 00 00 60 83 EC 6C
+8B 9C 24 C0 00 00 00 83 E3 F0 8D AC 24 E0 00 00 00 31 F6 8D 04 76 8D 04
+C4 50 55 8D 44 B3 04 50 B8 10 A1 50 00 FF D0 83 C4 0C 46 83 FE 03 72 E3
+8B 74 24 70 31 C9 DD 44 CC 18 DC 24 CC D9 5C 8C 48 DD 44 CC 30 DC 24 CC
+D9 5C 8C 54 41 83 F9 03 72 E4 D9 44 24 4C D8 4C 24 5C D9 44 24 50 D8 4C
+24 58 DE E9 D9 5C 24 60 D9 44 24 50 D8 4C 24 54 D9 44 24 48 D8 4C 24 5C
+DE E9 D9 5C 24 64 D9 44 24 48 D8 4C 24 58 D9 44 24 4C D8 4C 24 54 DE E9
+D9 5C 24 68 D9 44 24 60 DC C8 D9 44 24 64 DC C8 DE C1 D9 44 24 68 DC C8
+DE C1 D9 FA D9 E4 DF E0 9E 0F 86 A7 00 00 00 D9 44 24 64 D8 F1 D9 C0 D9
+E1 D8 1D 83 CE 58 00 DF E0 9E 0F 82 8C 00 00 00 D9 E4 DF E0 DD D8 D9 E8
+DE F1 9E 73 02 D9 E0 DD 46 20 DC 24 24 D8 4C 24 60 DD 46 28 DC 64 24 08
+D8 4C 24 64 DE C1 DD 46 30 DC 64 24 10 D8 4C 24 68 DE C1 D8 C9 D9 E4 DF
+E0 DD D8 9E 77 50 31 C9 D9 44 8C 60 D8 C9 D9 1C 8E 41 83 F9 03 72 F1 DD
+D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
+00 00 D8 4E 08 DE C1 31 C9 D9 04 8E D8 C9 D8 AC 8E 80 00 00 00 D9 9C 8E
+80 00 00 00 41 83 F9 03 72 E7 EB 02 DD D8 DD D8 83 C4 6C 61 8B 4D 08 D9
+81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 00
 """)
 if data[RDATA_OFFSET:RDATA_OFFSET + len(RDATA)] not in (bytes(len(RDATA)), RDATA):
     raise RuntimeError("Unexpected bytes where the .rdata code goes. Wrong executable version?")
@@ -2164,6 +2327,7 @@ for offset, old, new in [
     (0x01BE40, "75 EA", "EB EA"),
     (0x01B60F, "E8 CC 07 00 00", "E8 88 14 17 00"),
     (0x016568, "E8 D3 F8 FF FF", "E8 D7 65 17 00"),
+    (0x105F33, "8B 4D 08 D9 81 A0 00 00 00", "E9 AE 6D 08 00 90 90 90 90"),
     (0x012BFA, "8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00", "8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90"),
     (0x0C9EF7, "6A 00 50 FF 51 18", "50 E8 18 28 0C 00"),
     (0x000248, "08 44 1C 00", "00 50 1C 00"),
