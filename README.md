@@ -20,7 +20,8 @@ Fixes for the PC version of **A2 Racer 4**:
 - on Windows 10 and 11 the race also runs on displays wider or taller than 2048 pixels, such as 2560x1440, 4K and ultrawide: the patch removes the 2048-pixel limit of old Direct3D from memory while the game runs, and otherwise falls back to the largest resolution of the same shape that Direct3D accepts;
 - with the 3D card off, the race no longer stops at once on Windows 11 with "could set entries";
 - the T key, which makes your racer call out a remark, now works for Barbarally too, and Tommy and James have all of theirs;
-- a race with De Schaduw's truck, the car of Davilex's car update, no longer overwrites the police radio's memory, which could stop the race.
+- a race with De Schaduw's truck, the car of Davilex's car update, no longer overwrites the police radio's memory, which could stop the race;
+- cars that drive a fixed route when you get near, such as the police cars that jump off the ramps on the highway, now stay on their route and make it up the ramp.
 
 They consist of a patched `spel.dat` executable module that holds these fixes, small patches to `menu.exe` for the CD check and the long uptime and to `A2Racer4.exe` for the wait before the menu, and an automatic patcher called `A2Racer4Fixes`, for 64-bit and 32-bit Windows and Linux, that applies them to the game folder you choose. You run the patcher once.
 
@@ -110,6 +111,18 @@ Davilex's car update adds an eighth car, De Schaduw's truck. During a race the g
 The truck is no longer written into the log. Only a debug report of the developers read it, so nothing changes in play. Without the car update the truck can't be chosen, and nothing changes either.
 
 The details are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-20-the-trucks-section-log).
+
+## Cars on a fixed route (v1.5.10)
+
+Some cars wait beside the road and drive a fixed route when you get near: the cars of a road block, and on the highway two police cars that jump off ramps towards you. Those two never made it: one slid off its route as soon as it set off and ended on its side on the bank, the other stopped dead at the foot of its ramp and went over.
+
+This looked like something the higher frame rate had caused, but the original game does the same at any frame rate. These cars are pushed along like boxes. One that has stood still slides sideways when it sets off, and the game's own push against that turns its nose further away. And a car that has reached its speed drives flat, so its front edge catches the foot of the ramp.
+
+These cars are now kept on the line to the next point of their route, and their nose is held up while that point lies well above them. Both police cars now go up their ramps and jump, at 30, 60 and 240 frames per second. How they land is still up to the game.
+
+This goes for all cars of this kind on every stage. Normal traffic, the police that chase you and your opponents are not changed.
+
+The details are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-21-cars-on-a-fixed-path).
 
 ## Long uptime (v1.5.3)
 
@@ -291,6 +304,7 @@ The original game is built around 4:3 display modes. Forcing another shape makes
 16. **The 8-bit palette:** see [The 3D card off](#the-3d-card-off-v156).
 17. **The T key:** see [The T key](#the-t-key-v158).
 18. **The truck's log:** see [The truck](#the-truck-v159).
+19. **Cars on a fixed route:** see [Cars on a fixed route](#cars-on-a-fixed-route-v1510).
 
 ## How the HUD moves
 
@@ -339,6 +353,7 @@ To install by hand instead: back up `spel.dat`, `menu.exe` and `A2Racer4.exe`, a
 - The v1.5.2 frame rate fixes were checked in-game by the author before the release. Under Wine with software rendering they were measured again for v1.5.3, at exact limits of 15, 30, 60, 120, 165 and 240 frames per second, with a bot and with test placements, and ran on all nine stages for 150 seconds each at the limit of 240. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-13-what-still-counted-frames).
 - The v1.5.6 fixes were found and tested on Windows 11 Pro build 26300 with a Radeon RX 6700 XT and a 2560x1440 display, with a build from before the Z-buffer retry: the race ran at 1920x1080, and with the 3D card off at 640x480 with 8-bit color. The author started the game through the launcher there and found that the race looks right. In a Windows 11 VM at 2560x1440, v1.5.5 stopped with "pointer is not a dd object". The final v1.5.6, written there by the 64-bit patcher, chose 1920x1080, went back to a 16-bit Z-buffer as that VM needs, and ran the race with its 3D view and HUD in place. With the 3D card off, the earlier build got past the "could set entries" that stopped the original game there. Under Wine 11.20 the race ran at a 1024x768 and a 2560x1440 desktop. A test copy that refuses sizes above 2048, the way Windows 11 does, ran it at 1920x1080, and one whose 3D device refuses the deeper Z-buffer ran it with 16 bits. All four patchers write the same files; the 32-bit one also did on Windows 98 SE in a VM, before the Z-buffer retry. Not tested: Windows 10 on a display above 2048 pixels.
 - The v1.5.7 unlock was checked in a Windows 11 VM at 2560x1440, where the game then set that mode and asked for its 3D device at that size; the VM's display adapter had too little video memory for the hardware device there, so the race ran in software, while at a fixed 2560x1080 the hardware device drew the race. The assembled code was also run under Wine against the Windows 10 `d3dim.dll` and `d3dim700.dll`, where it changes 2 places in each. Under Wine the modules don't exist and the race starts as before. The hardware device at 2560x1440 on a real graphics card is still to be checked by the author.
+- The v1.5.10 fix for cars on a fixed route was tested under Wine 11.20 with software rendering, on the highway stage, with a tool that reads the cars from the game's memory. In v1.5.9 neither police car got up its ramp in 3 runs, at 30, 60 and 240 frames per second, nor with the original physics. In v1.5.10 both did in 7 of 7 runs at those rates. Only that stage was run, and real Windows is still to be checked by the author. All four patchers write the same files, and an upgrade from v1.5.9 works. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-21-cars-on-a-fixed-path).
 - The v1.5.9 truck fix was tested under Wine 11.20 with software rendering, on a copy of the game with the car update: a race with the truck on the Country etappe, gas held, and a tool that reads the game's memory. v1.5.8 wrote into the police radio's memory within 70 seconds; v1.5.9 wrote nothing there in 190 seconds of the same race. The crash itself was not reproduced on Windows or under Wine; it was found and checked in the web port, which runs the same game code. All four patchers write the same files, and an upgrade from v1.5.8 works.
 - The v1.5.8 T key fix was tested under Wine 11.20 with software rendering, with a tool that presses T and one that reads the game's memory: as Barbarally the game went from 0 to 3 remarks and played each for the length of its sound, with and without opponents, and Tommy played his. v1.5.7 served as "before", since the original `spel.dat` doesn't reach a race under Wine. Nobody listened to those runs, and a real chase stage and real Windows are still to be checked by the author. All four patchers write the same files. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-19-the-t-key).
 - v1.5.5 was tested by the author by starting a race on Windows 10 and on Wine 11.20 on Linux. Its message for a refused Direct3D device was tested under Wine, with the device refused on purpose in a test copy of `spel.dat`. Why the RX 7900 XTX that reported this refused the device wasn't measured on that PC. v1.5.6 fixes the likely cause, a display above 2048 pixels.

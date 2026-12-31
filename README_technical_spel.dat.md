@@ -63,6 +63,7 @@ file offset 0x1B3798 -> VA 0x005B3798
 | 18 | With the 3D card off, an unchanged palette no longer stops the race on Windows 11 |
 | 19 | The T key's remarks: every sample a racer has is found, also when their numbers have gaps, and also for the player on a stage without opponents |
 | 20 | The section log of position and damage is kept to its seven racers, so the truck of the car update no longer writes into the police radio |
+| 21 | Cars on a fixed path, such as the police cars at the highway ramps, stay on the line to their next point and reach a ramp nose up |
 
 ## Patch part 1: display-mode table
 
@@ -1232,6 +1233,71 @@ Both runs lasted 190 s and the truck drove in both, with damage on its meter in 
 - Real Windows: tested under Wine only.
 - Cars 8 to 10 can't be chosen and don't load (part 19); the bound covers them as well.
 
+## Patch part 21: cars on a fixed path
+
+Reported as [issue 5](https://github.com/NostalgiaRealm/A2-Racer-4-Fixes/issues/5): on the highway stage, past the announced road block, two police cars should jump off two ramps towards the player. One falls over beside its ramp and the other never reaches its ramp. The report took it for physics that need a moment to settle at a high frame rate. It is the original game's own behaviour, at any frame rate.
+
+### The cars
+
+A stage's `.pth` file holds its fixed paths: a trigger section, a type, a speed as a time, and two or more points. The game puts a car on the first point of each path while the race loads. The car drops onto the road, comes to rest and its body goes to sleep in the physics engine. When the player enters the trigger section, `FUN_00465D00` gives the car the callback `FUN_004161D0`, which drives it:
+
+- the point to drive to is `0x709F24 + (point + path × 0x34) × 0x10`; within 30 units the next point is taken;
+- steering is the angle between the car's nose and the direction to that point;
+- gas goes up by 100 per second below the path's speed; above it the gas goes to 0 and the brake up by 200 per second;
+- then `FUN_00415E40`, called at `0x00416568`, turns that into pushes, when the car is upright (`up.y` above 0.9): a thrust along the nose and a small sideways push for the steering, both through the car's force controller, a push at one rear corner against the car's sideways speed, and a push down by the speed.
+
+These cars are plain boxes with a flat bottom, not wheeled cars. On the highway stage (`etappe8.pth`), paths 6 and 7 are the two ramp cars, both triggered at section 320, with two points each: the start, and a point 10 units above the top of the ramp.
+
+### What goes wrong
+
+Read from the running game with `tools/carlog.c`, at a 60 FPS limit:
+
+- **The car of path 7.** While it settled after loading it turned 6° away from its path. When the trigger wakes it up, the steering pushes it sideways, and a body that has just woken up slides: in the first frame it has a sideways speed of 0.17 to 0.19 and no speed forward. The push at the rear corner works against that slide and turns the nose into it. The nose now points further from the point, the steering answers with more, and so on: in 0.75 s the sideways speed grows from 0.19 to 2.1 and the nose turns from 18° to 33°. The car leaves its path, climbs the bank and ends on its side 55 to 95 units from where it started, some 180 or more short of its ramp.
+- **The car of path 6.** It starts nearly straight and reaches the foot of its ramp at its path speed, 21.9. At full gas these cars drive with the nose 9° to 13° up, because the thrust acts below the centre of mass. This one reaches its speed some 80 units before the ramp, the gas drops to 0, and the nose comes down to 0° to 2°. The front edge of the flat bottom then catches the foot of the ramp: the speed goes from 20 to 3 within a tenth of a second and the car goes over its nose, onto its roof beside the ramp. In runs where the nose was still 4° to 6° up it lost a quarter to half of its speed and still climbed; at 10° it lost none.
+
+Neither is caused by the frame rate or by this patch:
+
+| Build | Path 6 car | Path 7 car |
+|---|---|---|
+| v1.5.9, 30 FPS limit | stops at the foot, goes over | leaves its path |
+| v1.5.9, 60 FPS limit | stops at the foot, goes over | leaves its path |
+| v1.5.9, 240 FPS limit | stops at the foot, goes over | leaves its path |
+| v1.5.9 with the physics of parts 9, 11 and 12 put back to the original's, 60 FPS limit | stops at the foot, goes over | leaves its path |
+
+The same happened with the physics engine's precision forced to 53 and to 24 bits, and with the cars out of the player's sight. Triggered while still dropping, before the body sleeps, the path 7 car doesn't slide.
+
+### The fix
+
+The call at `0x00416568` goes to `path_guide`, in the second part of the added code, which ends by jumping to `FUN_00415E40`. For an upright car that still has a point to drive to, more than 1 unit away:
+
+1. **Stay on the line.** It takes the part of the car's speed that runs across the line to the next point and pushes against it at the middle of the car, by the frame's share of part 9 (all of it per 1/25 s). A push there turns nothing. With `d` the horizontal direction to the point and `v` the speed: push = −mass × (v<sub>z</sub>d<sub>x</sub> − v<sub>x</sub>d<sub>z</sub>) / |d|² × (−d<sub>z</sub>, 0, d<sub>x</sub>).
+2. **Nose up before a climb.** While the next point lies more than 20 units (2 m) above the car, and the nose is lower than 0.2 (11.5°), it pushes up at 15 units ahead of the middle and down by the same amount 15 units behind it: mass × 40 × (0.2 − the nose's height per unit of length), by the frame's share, of which the game's push routine `FUN_004A9830` applies a tenth. On the ramp the nose is above that and nothing is pushed. A path on level ground never gets this push.
+
+This applies to every car that `FUN_004161D0` drives, on every stage. Traffic in the lanes, the police that chase the player and the opponents are driven by other code and are not changed.
+
+### Measurements
+
+Wine 11.20 with software rendering, 1024x768, highway stage with `startchunk=338`, which puts the player just before the two ramps, and a copy of `etappe8.pth` that triggers paths 6 and 7 one section further on, so the cars have come to rest first. `carlog` reads both cars every 20 ms. The top of the ramps is at height 188.
+
+| | v1.5.9, 3 runs | v1.5.10, 7 runs |
+|---|---|---|
+| Path 6 car at the foot of its ramp | 22 to 1–4 | 20 to 22, keeps it |
+| Path 6 car passes the top of its ramp | 0 of 3 | 7 of 7, highest point 192 to 196 |
+| Path 7 car reaches its ramp | 0 of 3 | 7 of 7 |
+| Path 7 car passes the top of its ramp | 0 of 3 | 7 of 7, highest point 194 to 207 |
+
+The runs were at limits of 30 (2), 60 (2) and 240 (1) FPS with the new code in a v1.5.9 test copy, and 2 with the `spel.dat` that the v1.5.10 patcher writes, at its own limit of 240.
+
+Another car of the same stage, path 5 with three points on level ground, at a 60 FPS limit: in v1.5.9 it ends 30 units beside the last point of its path with the steering still turned far, in v1.5.10 4.5 units from it with the steering near 0. It stops 4.1 s after the trigger in both.
+
+### What this doesn't establish
+
+- Real Windows: tested under Wine only. Whether a body that wakes up slides the same way there wasn't measured. The web port, which runs the same game code as WebAssembly, doesn't show that slide in its headless test; why is unknown.
+- How the cars land. After the jump, 10 of the 14 cars came to rest on their wheels and the others on their side or roof. That part is left to the physics.
+- The other stages: only the highway stage was run. The other paths were read from the `.pth` files, not driven.
+- Traffic and chasing police that fall over, which the report also mentions in general: not reproduced and not looked at.
+- What the developers saw in 2000. The original at 25 FPS on Windows 98 wasn't run; the web port's test with the original pushes at 20, 25, 30 and 60 steps per second has each car fail at some of those rates and pass at others.
+
 ## All added and changed bytes
 
 This has every change from the parts above, apart from the bytes that parts 2 to 5 describe themselves, the changes to `menu.exe` in parts 7 and 14, and the changes to `A2Racer4.exe` in part 15.
@@ -1362,9 +1428,9 @@ D7 23 3D 00 00 80 37 0A D7 23 3C 89 88 88 3B 00 00 10 40 00 00 00 3F 00
 
 After it, at `0x175FF0`, come two 32-bit values: a fixed width and height, or `0` and `0` to follow the display.
 
-The display size check of part 17, the palette check of part 18, the Z-buffer retry of part 8 and the list of part 19 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. NASM pads that code with zero bytes to a multiple of 4; at 1748 bytes it needs none.
+The display size check of part 17, the palette check of part 18, the Z-buffer retry of part 8, the list of part 19 and the path cars of part 21 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. NASM pads that code with zero bytes to a multiple of 4; at 2136 bytes it needs none.
 
-1748 bytes at `0x18C470`:
+2136 bytes at `0x18C470`:
 
 ```text
 55 53 E8 75 01 00 00 85 C0 0F 85 67 01 00 00 68 27 5F 57 00 FF 15 A0 60
@@ -1439,7 +1505,23 @@ D9 E8 FA EE E8 FF 47 83 FF 10 7C EF BE 07 00 00 00 4E 89 F0 C1 E0 04 FF
 B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
 5E C3 43 4F 50 52 41 44 49 4F 3A 20 70 61 73 73 69 6E 67 20 72 65 6D 61
 72 6B 73 20 6F 66 20 72 61 63 65 72 73 20 30 20 74 6F 20 36 3A 20 25 64
-20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00
+20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00 56 57 53 55
+8B 74 24 14 8B 7C 24 18 69 F6 F0 00 00 00 03 35 50 5E 71 00 8B 47 F0 69
+C0 40 03 00 00 8B 4F EC 3B 88 1C 9F 70 00 0F 8D 3D 01 00 00 C1 E1 04 8D
+AC 08 24 9F 70 00 8B 5E 24 69 DB A9 00 00 00 03 1D D0 B0 73 00 81 7B 24
+66 66 66 3F 0F 8C 17 01 00 00 83 EC 18 8D 4B 10 51 8D 8E BC 00 00 00 51
+8D 4C 24 08 51 B9 A0 42 4B 00 FF D1 83 C4 0C D9 45 00 D8 63 50 D9 45 08
+D8 63 58 D9 C0 DC C8 D9 C2 DC C8 DE C1 D8 15 18 63 57 00 DF E0 9E 73 0E
+83 C4 18 DD D8 DD D8 DD D8 E9 CB 00 00 00 D9 04 24 D8 CA D9 44 24 08 D8
+CC DE E1 D8 F1 D8 B6 B0 00 00 00 D8 0D 58 63 57 00 E8 78 8D FE FF DE C9
+D9 E0 D9 C0 D8 CC D9 5C 24 08 D8 CA D9 E0 D9 1C 24 31 C0 89 44 24 04 89
+44 24 0C 89 44 24 10 89 44 24 14 DD D8 DD D8 DD D8 31 FF D9 45 04 D8 63
+54 D8 1D BB CC 58 00 DF E0 9E 72 2C D9 05 BF CC 58 00 D8 63 34 D9 E4 DF
+E0 9E 76 1A D8 0D C3 CC 58 00 D8 B6 B0 00 00 00 E8 19 8D FE FF DE C9 50
+D9 1C 24 5F EB 02 DD D8 89 F1 B8 30 98 4A 00 FF D0 85 FF 74 34 68 00 00
+70 C1 6A 00 6A 00 6A 00 8D 87 00 00 00 80 50 6A 00 89 F1 B8 30 98 4A 00
+FF D0 68 00 00 70 41 6A 00 6A 00 6A 00 57 6A 00 89 F1 B8 30 98 4A 00 FF
+D0 5D 5B 5F 5E 68 40 5E 41 00 C3 00 00 A0 41 CD CC 4C 3E 00 00 20 42 00
 ```
 
 | File offset | Original | Patched | What |
@@ -1560,6 +1642,7 @@ B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
 | `0x0BBE56` | `33 C0 8B 4C 24 54` | `E9 86 A0 0B 00 90` | no Direct3D device |
 | `0x01BE40` | `75 EA` | `EB EA` | passing remarks |
 | `0x01B60F` | `E8 CC 07 00 00` | `E8 88 14 17 00` | passing remarks |
+| `0x016568` | `E8 D3 F8 FF FF` | `E8 D7 65 17 00` | path cars |
 | `0x012BFA` | `8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00` | `8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90` | section log |
 | `0x0C9EF7` | `6A 00 50 FF 51 18` | `50 E8 18 28 0C 00` | palette entries |
 | `0x000248` | `08 44 1C 00` | `00 50 1C 00` | data section size |
@@ -1941,7 +2024,23 @@ D9 E8 FA EE E8 FF 47 83 FF 10 7C EF BE 07 00 00 00 4E 89 F0 C1 E0 04 FF
 B4 18 F0 00 00 00 85 F6 75 EF 68 02 CB 58 00 E8 A4 74 F3 FF 83 C4 20 5F
 5E C3 43 4F 50 52 41 44 49 4F 3A 20 70 61 73 73 69 6E 67 20 72 65 6D 61
 72 6B 73 20 6F 66 20 72 61 63 65 72 73 20 30 20 74 6F 20 36 3A 20 25 64
-20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00
+20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 20 25 64 0A 00 56 57 53 55
+8B 74 24 14 8B 7C 24 18 69 F6 F0 00 00 00 03 35 50 5E 71 00 8B 47 F0 69
+C0 40 03 00 00 8B 4F EC 3B 88 1C 9F 70 00 0F 8D 3D 01 00 00 C1 E1 04 8D
+AC 08 24 9F 70 00 8B 5E 24 69 DB A9 00 00 00 03 1D D0 B0 73 00 81 7B 24
+66 66 66 3F 0F 8C 17 01 00 00 83 EC 18 8D 4B 10 51 8D 8E BC 00 00 00 51
+8D 4C 24 08 51 B9 A0 42 4B 00 FF D1 83 C4 0C D9 45 00 D8 63 50 D9 45 08
+D8 63 58 D9 C0 DC C8 D9 C2 DC C8 DE C1 D8 15 18 63 57 00 DF E0 9E 73 0E
+83 C4 18 DD D8 DD D8 DD D8 E9 CB 00 00 00 D9 04 24 D8 CA D9 44 24 08 D8
+CC DE E1 D8 F1 D8 B6 B0 00 00 00 D8 0D 58 63 57 00 E8 78 8D FE FF DE C9
+D9 E0 D9 C0 D8 CC D9 5C 24 08 D8 CA D9 E0 D9 1C 24 31 C0 89 44 24 04 89
+44 24 0C 89 44 24 10 89 44 24 14 DD D8 DD D8 DD D8 31 FF D9 45 04 D8 63
+54 D8 1D BB CC 58 00 DF E0 9E 72 2C D9 05 BF CC 58 00 D8 63 34 D9 E4 DF
+E0 9E 76 1A D8 0D C3 CC 58 00 D8 B6 B0 00 00 00 E8 19 8D FE FF DE C9 50
+D9 1C 24 5F EB 02 DD D8 89 F1 B8 30 98 4A 00 FF D0 85 FF 74 34 68 00 00
+70 C1 6A 00 6A 00 6A 00 8D 87 00 00 00 80 50 6A 00 89 F1 B8 30 98 4A 00
+FF D0 68 00 00 70 41 6A 00 6A 00 6A 00 57 6A 00 89 F1 B8 30 98 4A 00 FF
+D0 5D 5B 5F 5E 68 40 5E 41 00 C3 00 00 A0 41 CD CC 4C 3E 00 00 20 42 00
 """)
 if data[RDATA_OFFSET:RDATA_OFFSET + len(RDATA)] not in (bytes(len(RDATA)), RDATA):
     raise RuntimeError("Unexpected bytes where the .rdata code goes. Wrong executable version?")
@@ -2064,6 +2163,7 @@ for offset, old, new in [
     (0x0BBE56, "33 C0 8B 4C 24 54", "E9 86 A0 0B 00 90"),
     (0x01BE40, "75 EA", "EB EA"),
     (0x01B60F, "E8 CC 07 00 00", "E8 88 14 17 00"),
+    (0x016568, "E8 D3 F8 FF FF", "E8 D7 65 17 00"),
     (0x012BFA, "8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00", "8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90"),
     (0x0C9EF7, "6A 00 50 FF 51 18", "50 E8 18 28 0C 00"),
     (0x000248, "08 44 1C 00", "00 50 1C 00"),

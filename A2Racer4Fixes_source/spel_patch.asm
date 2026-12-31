@@ -138,6 +138,12 @@ ENTER_RESET_RETURN equ 0x44d70a         ; where the Enter key's call of the rese
 FLOAT_FIVE        equ 0x576308
 FLOAT_TEN         equ 0x576358
 SKID_ADD_SECTION  equ 0x444d20
+PATH_TABLE        equ 0x709f10          ; the fixed paths of a stage, 0x340 bytes each
+PATH_POINT_COUNT  equ 0x0c              ; in a path
+PATH_POINTS       equ 0x14              ; in a path, 16 bytes each: x, y, z
+PATH_DRIVE        equ 0x415e40          ; FUN_00415E40: car, its controls
+ROTATE_VECTOR     equ 0x4b42a0          ; result, vector, matrix; returns the result
+PUSH_CAR          equ 0x4a9830          ; ecx = car, the push and its point by value
 SKID_FADE         equ 0x444f80
 TYRE_SMOKE_FADE   equ 0x446730
 DAMAGE_SMOKE_FADE equ 0x43d8f0
@@ -1991,6 +1997,157 @@ passing_voices:
     ret
 
 passing_text: db "COPRADIO: passing remarks of racers 0 to 6: %d %d %d %d %d %d %d", 10, 0
+
+; Vehicles on a fixed path (the cars of a road block or a ramp, FUN_004161D0) are plain
+; bodies that the game pushes: a thrust, a small sideways push to steer, and a push at the
+; rear against the sideways speed, which turns the nose into the slide. A body that the
+; trigger has just woken up has no grip. The steering push then moves it sideways, away
+; from the point it steers to, the rear push turns the nose that way too, the steering
+; answers with more, and the car leaves its path within a second. On the highway stage one
+; police car never reaches its ramp that way. Called in place of FUN_00415E40, with the car
+; and its controls, for an upright car that has a point of its path left to drive to.
+; First take away the part of the speed that runs across the line to that point, by the
+; frame's share, with a push at the middle of the car that turns nothing.
+; Then the nose. At full gas these cars drive nose up, as the thrust acts below the centre
+; of mass, and go up a ramp like that. Once they hold their speed the nose comes down, the
+; front edge catches the foot of the ramp, and the car stops dead and goes over. So while
+; the point lies more than PATH_CLIMB above the car, hold the nose up to PATH_NOSE_UP: a
+; push up at the front and the same push down at the rear, by how far the nose is below
+; that. On the ramp itself the nose is above it and nothing is pushed.
+; Then go on in FUN_00415E40.
+path_guide:
+    push esi
+    push edi
+    push ebx
+    push ebp
+    mov esi, [esp+20]
+    mov edi, [esp+24]
+    imul esi, esi, 0xf0
+    add esi, [CAR_TABLE]
+    mov eax, [edi-0x10]                 ; the path of this slot
+    imul eax, eax, 0x340
+    mov ecx, [edi-0x14]                 ; the point it drives to
+    cmp ecx, [eax+PATH_TABLE+PATH_POINT_COUNT]
+    jge .done
+    shl ecx, 4
+    lea ebp, [eax+ecx+PATH_TABLE+PATH_POINTS]
+    mov ebx, [esi+0x24]
+    imul ebx, ebx, 0xa9
+    add ebx, [OBJECT_TABLE]
+    cmp dword [ebx+0x24], 0x3f666666    ; upright, 0.9: the game's own pushes ask the same
+    jl .done
+    sub esp, 24                         ; the push and its point, for PUSH_CAR
+    lea ecx, [ebx+0x10]
+    push ecx
+    lea ecx, [esi+0xbc]                 ; the speed along the car's own axes
+    push ecx
+    lea ecx, [esp+8]
+    push ecx
+    mov ecx, ROTATE_VECTOR
+    call ecx                            ; the speed in the world
+    add esp, 12
+    fld dword [ebp]
+    fsub dword [ebx+0x50]               ; dx
+    fld dword [ebp+8]
+    fsub dword [ebx+0x58]               ; dz dx
+    fld st0
+    fmul st0, st0
+    fld st2
+    fmul st0, st0
+    faddp st1, st0                      ; length squared, dz, dx
+    fcom dword [FLOAT_ONE]
+    fnstsw ax
+    sahf
+    jae .far
+    add esp, 24
+    fstp st0
+    fstp st0
+    fstp st0
+    jmp .done
+.far:
+    fld dword [esp]
+    fmul st0, st2
+    fld dword [esp+8]
+    fmul st0, st4
+    fsubrp st1, st0                     ; speed z * dx - speed x * dz
+    fdiv st0, st1                       ; / length squared
+    fdiv dword [esi+0xb0]               ; * mass
+    fmul dword [FLOAT_TEN]              ; PUSH_CAR takes a tenth of what it gets
+    call frame_share
+    fmulp st1, st0
+    fchs                                ; s, length squared, dz, dx: the push is s * (-dz, 0, dx)
+    fld st0
+    fmul st0, st4
+    fstp dword [esp+8]
+    fmul st0, st2
+    fchs
+    fstp dword [esp]
+    xor eax, eax
+    mov [esp+4], eax
+    mov [esp+12], eax
+    mov [esp+16], eax
+    mov [esp+20], eax
+    fstp st0
+    fstp st0
+    fstp st0                            ; PUSH_CAR wants the whole stack of the processor
+    xor edi, edi                        ; the push up at the front: none so far
+    fld dword [ebp+4]
+    fsub dword [ebx+0x54]
+    fcomp dword [path_climb]            ; how far the point lies above the car
+    fnstsw ax
+    sahf
+    jb .push
+    fld dword [path_nose_up]
+    fsub dword [ebx+0x34]               ; how far the nose is below that
+    ftst
+    fnstsw ax
+    sahf
+    jbe .flat
+    fmul dword [path_nose]
+    fdiv dword [esi+0xb0]
+    call frame_share
+    fmulp st1, st0
+    push eax
+    fstp dword [esp]
+    pop edi
+    jmp short .push
+.flat:
+    fstp st0
+.push:
+    mov ecx, esi
+    mov eax, PUSH_CAR
+    call eax                            ; takes the 24 bytes off the stack
+    test edi, edi
+    jz .done
+    push 0xc1700000                     ; 15 behind the middle
+    push 0
+    push 0
+    push 0
+    lea eax, [edi+0x80000000]           ; the same push, down
+    push eax
+    push 0
+    mov ecx, esi
+    mov eax, PUSH_CAR
+    call eax
+    push 0x41700000                     ; 15 ahead of the middle
+    push 0
+    push 0
+    push 0
+    push edi
+    push 0
+    mov ecx, esi
+    mov eax, PUSH_CAR
+    call eax
+.done:
+    pop ebp
+    pop ebx
+    pop edi
+    pop esi
+    push PATH_DRIVE
+    ret
+path_climb:   dd 20.0                   ; PATH_CLIMB, in the game's units, a tenth of a metre
+path_nose_up: dd 0.2                    ; PATH_NOSE_UP, the height of the nose per unit of length
+path_nose:    dd 40.0                   ; the push per unit of mass, per unit of nose height
 
 ; ---------------------------------------------------------------------------------------
 ; Third part: the redirected call in the SetEntries wrapper, at VA 0x4C9EF7, file 0xC9EF7.
