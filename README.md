@@ -353,6 +353,16 @@ This needs the game's own files, because a changed file would move twice. The pa
 
 To install by hand instead: back up `spel.dat`, `menu.exe` and `A2Racer4.exe`, and follow the steps in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#manual-patching-on-windows).
 
+## Thanks
+
+Thanks to everyone who reports a bug. These reports led to a fix:
+
+| Who | What they reported | What was fixed |
+|---|---|---|
+| [GamerXYZ2](https://github.com/GamerXYZ2) | [Issue 5](https://github.com/NostalgiaRealm/A2-Racer-4-Fixes/issues/5): traffic and police whose physics looked wrong at a high frame rate: the police cars at the highway ramps failed their jump, and normal traffic fell over. | v1.5.10: [cars on a fixed route](#cars-on-a-fixed-route-v1510) stay on their line and make it up their ramp. v1.5.11: [normal traffic](#traffic-that-falls-over-v1511) trips far less over the road. Both turned out to be in the original game at any frame rate. |
+
+Found a bug? [Open an issue](https://github.com/NostalgiaRealm/A2-Racer-4-Fixes/issues) with the stage and roughly where it happens.
+
 ## Notes
 
 - The 3D view and HUD layout are calculated from the game's own code. Since v1.1.0 they no longer use hand-tuned values.
