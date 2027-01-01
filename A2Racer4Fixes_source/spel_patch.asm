@@ -56,8 +56,9 @@
 ;
 ; The first part sits in the unused end of the code section, the second in the unused end
 ; of the .rdata section (VA 0x58C470 to 0x58D000), which the patcher marks executable, and
-; the third is the 6 bytes that redirect the SetEntries call at VA 0x4C9EF7. The three
-; parts follow each other in the output file: the first is 2808 bytes, the third 6 bytes.
+; the third is the 6 bytes that redirect the SetEntries call at VA 0x4C9EF7, and the fourth,
+; from v1.6.0, sits in a function that nothing calls, at VA 0x4518E0. The four parts follow
+; each other in the output file: the first is 2808 bytes, the third 6 bytes.
 
 bits 32
 org 0x575500
@@ -84,6 +85,7 @@ GetModuleHandleA equ 0x5760a0           ; import table slots
 GetProcAddress   equ 0x5760fc
 DirectDrawCreate equ 0x576008
 IID_IDIRECT3D2   equ 0x578d50           ; the game's copy of the GUID
+GetModuleFileNameA equ 0x576120
 GetSystemMetrics equ 0x5761f4
 GetVersion       equ 0x5760ac
 GetTickCount     equ 0x576198
@@ -115,9 +117,10 @@ GAME_LOG          equ 0x4c3fa0          ; writes a format and its values to debu
 MAKE_ZBUFFER      equ 0x4c0610          ; the game's Z-buffer: focus, depth, width, height
 MAKE_DEVICE       equ 0x4bbc50          ; thiscall, the device's GUID by value, returns the HRESULT
 DEVICE_MADE       equ 0x4bbed4          ; where FUN_004BBD40 goes on once it has a device
-DIRECT3D          equ 0x73b778          ; the game's IDirect3D2
-FILTER_CONTINUE   equ 0x4bc20a          ; FUN_004BC200 after its first three instructions
 HAL_GUID          equ 0x578d40          ; IID_IDirect3DHALDevice, the game's copy
+BACK_SURFACE      equ 0x7408b0          ; the surface the game draws a frame on
+MAKE_SURFACE      equ 0x4c4b00          ; cdecl: width, height, caps; returns the surface or stops with an error
+SUPERSAMPLE_LEVEL equ 0x575ff8          ; right after the fixed resolution: 0, or 2 from the patcher
 Z_SURFACE         equ 0x73b774          ; the Z-buffer
 Z_ATTACHED        equ 0x73b77c
 FATAL_ERROR       equ 0x4c4150          ; shows a format in the game's "Fout" box and quits
@@ -181,7 +184,10 @@ HAL_ERROR    equ 0x751fb0               ; why Direct3D refused the hardware devi
 Z_DEPTH      equ 0x751fb4               ; depth of the Z-buffer create_zbuffer made last
 Z_ONLY_16    equ 0x751fb8               ; byte, 1 once a deeper Z-buffer cost the hardware device
 VIRTUAL_PROTECT equ 0x751fbc            ; VirtualProtect, looked up by unlock_d3d
-DEVICE3      equ 0x751fc0               ; the device as IDirect3DDevice3, when device_upgrade made one
+REAL_WIDTH   equ 0x751fc4               ; the display mode, which with supersampling is smaller than the game's size
+REAL_HEIGHT  equ 0x751fc8
+SUPERSAMPLE  equ 0x751fcc               ; not 0 while the game draws on a larger surface
+REAL_BACK    equ 0x751fd0               ; the back buffer of the screen, when the game draws on a larger surface
 
 MODE_COUNT    equ 9                     ; the current mode, the 16-bit and the 24-bit entries
 
@@ -390,7 +396,7 @@ startup:
 .got:
     add esp, 156
 .fill:
-    call choose_resolution              ; may lower ebx and ebp, and sets esi to mode_entries
+    call supersample_size               ; choose_resolution, which may lower ebx and ebp and sets esi to mode_entries
     mov ecx, MODE_COUNT
 .next_mode:
     lodsd
@@ -2333,175 +2339,6 @@ seam_normal:
 seam_floor:   dd 0.7                    ; the least a triangle must face up or down to count as ground
 
 ; ---------------------------------------------------------------------------------------
-; Part 23 (v1.6.0): anisotropic texture filtering, when the patcher was given a level.
-;
-; The game is a DirectX 5 program: it sets its texture filter with the render states
-; TEXTUREMAG and TEXTUREMIN, which know no anisotropic filter. That filter came with the
-; texture stages of DirectX 6, and a DirectX 5 device doesn't hand out the DirectX 6
-; interface. A DirectX 6 device does hand out the DirectX 5 one. So:
-;
-; device_upgrade runs where FUN_004BBC50 returns with its new device. It gives that device
-; back and makes a DirectX 6 one on the same surface, asks it for the DirectX 5 interface
-; for the game, and keeps the DirectX 6 one for filter_aniso. A DirectX 6 device starts
-; with specular light off where a DirectX 5 one has it on, so that is set back. If any
-; step fails the game gets a device as it made it itself.
-;
-; filter_aniso wraps FUN_004BC200, which sets the filter. After the game chose its
-; filtered mode, the minification filter of stage 0 is set to anisotropic, with the level
-; in aniso_level. The game's states are set first each time, because they set the filter
-; of that same stage. Magnification stays linear.
-; ---------------------------------------------------------------------------------------
-device_upgrade:                         ; eax = the HRESULT, esi = where the device is kept
-    and dword [DEVICE3], 0
-    test eax, eax
-    jnz .out
-    cmp dword [aniso_level], 2
-    jb .out                             ; off: the device stays as the game made it
-    pushad
-    xor eax, eax
-    push eax                            ; [ebp+12]: the DirectX 6 device
-    push eax                            ; [ebp+8]: IDirect3D3
-    push eax                            ; [ebp+4]: the surface as IDirectDrawSurface4
-    push eax                            ; [ebp]: the surface the game drew its device on
-    mov ebp, esp
-    mov edi, [esi]
-    push ebp
-    push edi
-    mov eax, [edi]
-    call [eax+0x40]                     ; IDirect3DDevice2::GetRenderTarget
-    test eax, eax
-    jnz .clean
-    lea eax, [ebp+4]
-    push eax
-    push iid_surface4
-    mov ecx, [ebp]
-    push ecx
-    mov eax, [ecx]
-    call [eax]                          ; QueryInterface
-    test eax, eax
-    jnz .clean
-    lea eax, [ebp+8]
-    push eax
-    push iid_direct3d3
-    mov ecx, [DIRECT3D]
-    push ecx
-    mov eax, [ecx]
-    call [eax]
-    test eax, eax
-    jnz .clean
-    push edi
-    mov eax, [edi]
-    call [eax+8]                        ; Release: one device per surface
-    push 0
-    lea eax, [ebp+12]
-    push eax
-    push dword [ebp+4]
-    lea eax, [esi+4]                    ; the device's GUID, which the game keeps behind it
-    push eax
-    mov ecx, [ebp+8]
-    push ecx
-    mov eax, [ecx]
-    call [eax+0x20]                     ; IDirect3D3::CreateDevice
-    test eax, eax
-    jnz .old
-    push esi
-    push iid_device2
-    mov ecx, [ebp+12]
-    push ecx
-    mov eax, [ecx]
-    call [eax]
-    push eax
-    mov ecx, [ebp+12]
-    push ecx
-    mov eax, [ecx]
-    call [eax+8]                        ; the game's interface keeps the device alive
-    pop eax
-    test eax, eax
-    jnz .old
-    mov eax, [ebp+12]
-    mov [DEVICE3], eax
-    mov ecx, [esi]
-    push 1
-    push 29                             ; D3DRENDERSTATE_SPECULARENABLE
-    push ecx
-    mov eax, [ecx]
-    call [eax+0x5c]
-    jmp .clean
-.old:
-    push esi
-    push dword [ebp]
-    lea eax, [esi+4]
-    push eax
-    mov ecx, [DIRECT3D]
-    push ecx
-    mov eax, [ecx]
-    call [eax+0x20]                     ; IDirect3D2::CreateDevice, as the game called it
-    mov [ebp+44], eax                   ; its result is what the game gets to see
-.clean:
-    mov ebx, 3
-.release:
-    pop ecx                             ; the surface twice and IDirect3D3, when they were had
-    jecxz .none
-    push ecx
-    mov eax, [ecx]
-    call [eax+8]
-.none:
-    dec ebx
-    jnz .release
-    pop ecx
-    popad
-.out:
-    pop edi                             ; the end of FUN_004BBC50
-    pop esi
-    pop ebx
-    ret 16
-
-filter_aniso:                           ; ecx = the device object, on the stack the mode
-    mov eax, [esp+4]
-    push ecx
-    push eax
-    call .game
-    pop ecx
-    mov edx, [DEVICE3]
-    test edx, edx
-    jz .done
-    cmp dword [ecx+0x2bd], 0            ; the mode it just set: 0 is unfiltered
-    je .done
-    push dword [aniso_level]
-    push 21                             ; D3DTSS_MAXANISOTROPY
-    push 0
-    push edx
-    mov eax, [edx]
-    call [eax+0xa0]                     ; IDirect3DDevice3::SetTextureStageState
-    mov edx, [DEVICE3]
-    push 3                              ; D3DTFN_ANISOTROPIC
-    push 17                             ; D3DTSS_MINFILTER
-    push 0
-    push edx
-    mov eax, [edx]
-    call [eax+0xa0]
-.done:
-    ret 4
-.game:
-    push esi                            ; the instructions the jump replaced
-    mov esi, ecx
-    cmp dword [esi+0x274], 1
-    push FILTER_CONTINUE
-    ret
-
-iid_surface4:  dd 0x0b2b8630
-               dw 0xad35, 0x11d0
-               db 0x8e, 0xa6, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b
-iid_direct3d3: dd 0xbb223240
-               dw 0xe72b, 0x11d0
-               db 0xa9, 0xb4, 0x00, 0xaa, 0x00, 0xc0, 0x99, 0x3e
-iid_device2:   dd 0x93281501
-               dw 0x8cf8, 0x11d0
-               db 0x89, 0xab, 0x00, 0xa0, 0xc9, 0x05, 0x41, 0x29
-    align 4, db 0
-aniso_level:  dd 0                      ; 0 is off; 2, 4, 8 or 16 is written here by the patcher. Last in this part.
-
-; ---------------------------------------------------------------------------------------
 ; Third part: the redirected call in the SetEntries wrapper, at VA 0x4C9EF7, file 0xC9EF7.
 ; Replaces "push 0 / push eax / call [ecx+0x18]" (6A 00 50 FF 51 18), with the entries,
 ; the count and the first entry already pushed and the palette in eax.
@@ -2509,3 +2346,152 @@ aniso_level:  dd 0                      ; 0 is off; 2, 4, 8 or 16 is written her
 section site follows=cave vstart=0x4c9ef7
     push eax
     call palette_set_entries
+
+; ---------------------------------------------------------------------------------------
+; Fourth part (v1.6.0): supersampling. In FUN_004518E0, VA 0x4518E0, file 0x518E0: 1081
+; bytes of a function that nothing calls. No call or jump in the file leads into it and no
+; pointer to it exists.
+;
+; DirectX 5 has no antialiasing to ask for. So with a level of 2 from the patcher the game
+; gets a screen size of twice the display's in both directions, while the display keeps
+; its own mode. The game's back buffer becomes a surface of that size, separate from the
+; screen, and before every flip that surface is copied onto the real back buffer, scaled
+; down. Everything the game draws, the 3D picture and the HUD, is in that copy. Whether the
+; copy blends the four pixels into one is up to DirectDraw: Wine and Windows 10 do.
+; ---------------------------------------------------------------------------------------
+section spare follows=site vstart=0x4518e0
+
+; Replaces startup's call of choose_resolution. Keeps the display mode, and gives the game
+; twice that size when Direct3D accepts a render target that large.
+supersample_size:
+    call choose_resolution
+    mov [REAL_WIDTH], ebx
+    mov [REAL_HEIGHT], ebp
+    mov eax, [SUPERSAMPLE_LEVEL]
+    cmp eax, 2
+    jb .out
+    call local_ddraw
+    je .out
+    mov eax, [SUPERSAMPLE_LEVEL]
+    mov ecx, ebp
+    imul ecx, eax
+    imul eax, ebx
+    push ecx
+    push eax
+    push ecx
+    push eax
+    call probe
+    test eax, eax
+    pop eax
+    pop ecx
+    jz .out
+    mov ebx, eax
+    mov ebp, ecx
+    mov [SUPERSAMPLE], eax
+.out:
+    ret
+
+; Is the ddraw.dll the game loaded in the game's own folder? Then it is a replacement such
+; as D7VK, dgVoodoo or DxWrapper, which draws the picture its own way: through D7VK the
+; scaled copy showed up as a second, small picture. Those have their own antialiasing
+; setting, so supersampling stays off. Returns equal when it is there. Keeps ebx, ebp, esi.
+PATH_ROOM   equ 260
+local_ddraw:
+    push esi
+    push edi
+    sub esp, 2 * PATH_ROOM
+    mov esi, esp                        ; the path of the game
+    lea edi, [esp+PATH_ROOM]            ; the path of ddraw.dll
+    push PATH_ROOM
+    push esi
+    push 0
+    call [GetModuleFileNameA]
+    push ddraw_name
+    call [GetModuleHandleA]
+    push PATH_ROOM
+    push edi
+    push eax
+    call [GetModuleFileNameA]
+    xchg ecx, eax                       ; its length; 0 compares as equal, so no supersampling either
+.back:
+    jecxz .compare
+    dec ecx
+    cmp byte [edi+ecx], 0x5c            ; the last backslash
+    jne .back
+    inc ecx
+.compare:
+    cmp ecx, ecx                        ; equal when there is nothing to compare
+    repe cmpsb                          ; the folder, with that backslash
+    lea esp, [esp+2*PATH_ROOM]
+    pop edi
+    pop esi
+    ret
+
+ddraw_name: db "DDRAW.DLL", 0
+
+; Replaces the pushes of the height and width and the call of SetDisplayMode, with the
+; depth and two zeros pushed, the DirectDraw object in eax and its vtable in ecx. The
+; 8-bit mode, with the 3D card off, keeps the game's own 640x480 and gets no supersampling.
+supersample_mode:
+    pop edx
+    cmp byte [0x5b37a0], 8
+    jne .real
+    and dword [SUPERSAMPLE], 0
+    push screen_height
+    push screen_width
+    jmp .set
+.real:
+    push dword [REAL_HEIGHT]
+    push dword [REAL_WIDTH]
+.set:
+    push eax
+    push edx
+    jmp [ecx+0x54]
+
+; Replaces "push edx / push eax / call [ecx+0x30]", the game's GetAttachedSurface for its
+; back buffer, with the address of BACK_SURFACE pushed. The game then goes on with the
+; larger surface as its back buffer: its lock test, its Z-buffer and its 3D device.
+supersample_surface:
+    push BACK_SURFACE
+    push edx
+    push eax
+    call [ecx+0x30]
+    test eax, eax
+    jnz .out
+    cmp [SUPERSAMPLE], eax
+    je .out
+    mov eax, [BACK_SURFACE]
+    mov [REAL_BACK], eax
+    push DDSCAPS_3D_TARGET
+    push screen_height
+    push screen_width
+    call MAKE_SURFACE
+    add esp, 12
+    mov [BACK_SURFACE], eax
+    xor eax, eax
+.out:
+    ret 4
+
+; Replaces "push 1 / push 0 / push eax / call [ecx+0x2c]", the flip, with the screen in
+; eax and its vtable in ecx. Copies the larger surface onto the real back buffer first.
+supersample_flip:
+    mov edx, [REAL_BACK]
+    test edx, edx
+    jz .flip
+    push eax
+    push 0
+    push 0x1000000                      ; DDBLT_WAIT
+    push 0                              ; all of the larger surface
+    push dword [BACK_SURFACE]
+    push 0                              ; onto all of the back buffer
+    push edx
+    mov ecx, [edx]
+    call [ecx+0x14]                     ; Blt
+    pop eax
+    mov ecx, [eax]
+.flip:
+    push 1
+    push 0
+    push eax
+    call [ecx+0x2c]
+    ret
