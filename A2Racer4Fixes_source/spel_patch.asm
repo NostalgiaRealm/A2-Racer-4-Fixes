@@ -31,6 +31,14 @@
 ; The T key makes the player's racer say a remark for passing someone. Barbarally never
 ; said one, and Tommy and James only some of theirs. See "Passing remarks" in the second part.
 ;
+; Communicator photo:
+; After the dashboard was switched off and on with the 5 key, the message on screen had
+; lost its photo. See "Communicator photo" in the second part.
+;
+; Communicator, message while the panel leaves:
+; A message that arrived in the 3 seconds the panel slides away was never shown. See the
+; note of the same name in the second part.
+;
 ; Section log (no added code, see the patcher's "section log" row at 0x412BFA):
 ; The end of FUN_004128A0 logs the player's position and damage per twentieth of the race
 ; in two tables of 7 racers. The truck of the car update is car 7, and its damage landed
@@ -2337,6 +2345,53 @@ seam_normal:
     push CONTACT_NORMAL_CONTINUE
     ret
 seam_floor:   dd 0.7                    ; the least a triangle must face up or down to count as ground
+
+; ---------------------------------------------------------------------------------------
+; Communicator photo:
+; The communicator shows the sender's photo once per message, in FUN_0048A230. The dashboard
+; key (5) hides the panel and the photo, and on the next press FUN_0048ABE0 shows the panel
+; again every frame, but not the photo: the message then stays without one until the next
+; message. The sender's health bar is shown again every frame, so that comes back.
+;
+; Replaces "mov al, [esi+0x238]" (8A 86 38 02 00 00) at VA 0x48AD68, right after the panel
+; is shown, with the communicator in esi. Shows the photo too, under the conditions the
+; game shows it: there is one, it isn't still waiting for the panel, and the panel is on
+; screen.
+; ---------------------------------------------------------------------------------------
+photo_back:
+    mov ecx, [esi+0x250]                ; the photo of the current message
+    test ecx, ecx
+    jz .out
+    cmp byte [esi+0x218], 0             ; still waiting: the game shows it when the panel is in
+    jne .out
+    cmp dword [esi+0x34], 2             ; the panel is on screen
+    jne .out
+    push 1
+    mov eax, [ecx]
+    call [eax+0x20]                     ; SetVisible
+.out:
+    mov al, [esi+0x238]
+    ret
+
+; ---------------------------------------------------------------------------------------
+; Communicator, message while the panel leaves:
+; When a message ends and nothing is waiting, the panel slides away for 3 seconds
+; (FUN_0048A010, state 0x1000002). A message that arrives during those seconds was taken at
+; once: its text went onto the leaving panel without its photo, and the panel is only slid
+; back in from the "away" state (3), so the message stayed out of sight for its whole time
+; and its voice was never played. Now it waits in the queue until the panel is away, and
+; then comes in as any other message.
+;
+; New target of "jnz 0x48A0D8" (queue not empty) at VA 0x48A021, with the communicator in
+; esi. 0x48A098 is the function's "no message" exit.
+; ---------------------------------------------------------------------------------------
+msg_wait:
+    cmp dword [esi+0x34], 0x1000002     ; the panel is sliding away
+    mov eax, 0x48a098
+    je .go
+    mov eax, 0x48a0d8
+.go:
+    jmp eax
 
 ; ---------------------------------------------------------------------------------------
 ; Third part: the redirected call in the SetEntries wrapper, at VA 0x4C9EF7, file 0xC9EF7.

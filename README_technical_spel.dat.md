@@ -1477,6 +1477,136 @@ A second option was built for v1.6.0 and removed before the release: the game ma
 - Other replacements than D7VK. dgVoodoo and DxWrapper weren't run; the check is for any `ddraw.dll` in the game's folder.
 - Under Wine, more than a start and 12 seconds of driving on the first stage. The finish screens and the pause menu weren't looked at.
 
+## Patch part 24: the communicator
+
+From [issue 3](https://github.com/NostalgiaRealm/A2-Racer-4-Fixes/issues/3): a screenshot of a race on Windows 11 with the police car on the second stage, where the communicator shows a message and the sender's health bar, and the photo window shows only its glass.
+
+### How the photo is shown
+
+The communicator (`[0x71278C]`) is updated once per frame by `FUN_0048ABE0`, which calls `FUN_0048A230` for the messages.
+
+| Field | Meaning |
+|---|---|
+| `+0x34` | panel: 2 on screen, 3 away, `0x1000003` sliding in (1.2 s), `0x1000002` sliding away (3 s) |
+| `+0x218` | the photo waits for the panel |
+| `+0x238` | the health bar is shown |
+| `+0x250` | photo element of the current message, 0 if none |
+| `+0x2C4`, `+0x2C8` | current message and the time it ends |
+| `+0x2D0`, `+0x360` | queue of 12-byte entries (message, last moment to show it, car), and its count |
+
+When the current message has ended, `FUN_0048A230` asks `FUN_0048A010` for the next one. With a message it hides the old photo, stores the new one in `+0x250`, writes the text and sets `+0x218`. Then, in the same call or a later one: `if (+0x218 && +0x34 == 2)` it shows the photo, plays the voice and clears `+0x218`. So the photo is shown **once per message**.
+
+The photos are not children of the panel's group (`Parent = Screen` in `overlayN.ini`), so nothing that shows the panel shows them.
+
+Every write to the visible flag of the photo, found by reading every use of `+0x250` and of the photo each sender holds (`FUN_0049D230`):
+
+| Where | What |
+|---|---|
+| `0x48A35E` | hides the old photo when a message is taken |
+| `0x48A6E6` | no message: hides it and clears `+0x250` |
+| `0x48A701` block | the one place that shows it |
+| `0x48AD5A` | hides it while the dashboard is off, see below |
+| `0x48EFE5` (`FUN_0048EF80`) | hides it on the finish table and at start-up |
+| `0x48FEEA` (`FUN_0048FC90`) | dead: needs `+0x3C0`, which only the uncalled `FUN_0048FC70` sets |
+
+### Fault 1: the dashboard key
+
+The 5 key (`CM_KEYB_5`, `0x44D823` in `FUN_0044CF90`) steps `[0x712784]` from 0 to 1 and back. `FUN_0048ABE0` at `0x48AD2A`:
+
+```text
+if ([0x712784] == 1 && !([0x5AB3C0] & 0x100)) {     ; OVERLAYELEMENTS, 0 or 15 in game.ini
+    panel->SetVisible(0);
+    if (+0x250) photo->SetVisible(0);
+} else {
+    panel->SetVisible(1);                           ; every frame, with all its children
+    if (!+0x238) hide the health bar                ; so the bar follows its flag every frame
+    ...
+}
+```
+
+After the second press the panel, the text and the health bar are back, and the photo stays hidden until the next message, because `+0x218` was cleared when it was first shown. The keys 1 to 4 and 6 to 0 choose the camera, so 5 is pressed by accident as well.
+
+**Fix:** `mov al, [esi+0x238]` at `0x48AD68`, right after the panel is shown, is replaced with a call to `photo_back` in the second part, which shows the photo under the game's own conditions and then does the replaced instruction:
+
+```nasm
+photo_back:
+    mov ecx, [esi+0x250]                ; the photo of the current message
+    test ecx, ecx
+    jz .out
+    cmp byte [esi+0x218], 0             ; still waiting: the game shows it when the panel is in
+    jne .out
+    cmp dword [esi+0x34], 2             ; the panel is on screen
+    jne .out
+    push 1
+    mov eax, [ecx]
+    call [eax+0x20]                     ; SetVisible
+.out:
+    mov al, [esi+0x238]
+    ret
+```
+
+It runs every frame, so it also brings the photo back after anything else that would only hide the element.
+
+### Fault 2: a message while the panel slides away
+
+`FUN_0048A010`, with `moveaway = true` and `moveawaytime = 0` in `communi.ini`:
+
+```text
+if (queue not empty) {
+    if (+0x34 == 3) start the slide in, +0x34 = 0x1000003;
+    return the first message;                       ; also while +0x34 == 0x1000002
+}
+if (+0x34 == 2) start the slide away, +0x34 = 0x1000002;     ; the frame after a message ended
+return 0;
+```
+
+A message that arrives while the panel slides away is taken, and its text goes onto the moving panel. Its photo waits for state 2, which doesn't come: the slide ends in state 3, and `FUN_0048A010` is not called again while a message is current. The message stays current and out of sight for its whole time (11 s in `communi.ini`), its voice is never played, and other messages wait behind it.
+
+**Fix:** the `jnz 0x48A0D8` for "queue not empty" at `0x48A021` now goes to `msg_wait` in the second part. While the panel slides away it leaves through the function's "no message" exit at `0x48A098`, so the message stays in the queue. At state 3 it is taken as before and slides in. A message may wait 10 s in the queue (`communi.ini`), the slide takes 3.
+
+```nasm
+msg_wait:
+    cmp dword [esi+0x34], 0x1000002     ; the panel is sliding away
+    mov eax, 0x48a098
+    je .go
+    mov eax, 0x48a0d8
+.go:
+    jmp eax
+```
+
+### Tested
+
+Wine 11.23 with software rendering at 1024x768, `car=6` and `etappe=2` in `game.ini`, a screenshot per second, and `commsg` (in the project's tools), which writes one message into the queue and prints the fields above on every change. Times in ms from the first message.
+
+Fault 1, one message, 5 pressed at 5.7 s and at 7.8 s:
+
+| | v1.6.0 | v1.6.1 |
+|---|---|---|
+| message on screen, at 1.2 s | photo visible | photo visible |
+| after the first press | hidden | hidden |
+| after the second press, panel back | **hidden** until the message ended at 11.0 s | visible |
+
+Fault 2, a second message 12.0 s after the first, which ended at 11.0 s:
+
+| | v1.6.0 | v1.6.1 |
+|---|---|---|
+| second message taken | at 12.0 s, panel in `0x1000002` | at 14.0 s, panel in 3 |
+| panel | away at 14.0 s, stays away | slides in, on screen at 15.2 s |
+| photo | never shown | visible from 15.2 s |
+| message ends | at 23.0 s, unseen | at 25.0 s, then the panel slides away |
+
+The screenshots agree: in v1.6.0 the window is empty after the second press, and no second message appears.
+
+### What this doesn't establish
+
+- **What happened in the race of the issue.** Its screenshot (panel in place, text, health bar, no photo) is what fault 1 gives, and the list above holds every place that hides the photo, so in the game's own logic only the 5 key leads to it during a race. Whether that key was pressed there is not known. Fault 2 shows a text without a photo only for the moment the panel leaves, without a health bar.
+- **The drawing side.** A photo that is visible to the game and not drawn by the graphics driver would not be fixed by this. The photo lies 0.001 in front of its glass (mesh z 2.99998 against 3.001, about 3e-6 in depth), with `ZFUNC` left at its default, and is drawn correctly under Wine. This was not examined on Windows 11 or on a Radeon RX 7900 XTX.
+- **High frame rates.** Neither fault depends on the frame rate, going by the code. Runs above about 60 frames per second were not done.
+- **Test mode.** With `testmode` and `testmessages` on in `communi.ini`, `FUN_0048F250` sends the current test message again every frame, so the photo always comes back there. Test mode can't show either fault.
+- Real Windows: tested under Wine only.
+
+Found on the way and not changed: the red police warning light on the speedometer dims by 7 per frame (`0x489D1E`, `0x489DD9`), so it goes out faster at a high frame rate.
+
 ## All added and changed bytes
 
 This has every change from the parts above, apart from the bytes that parts 2 to 5 describe themselves, the changes to `menu.exe` in parts 7 and 14, and the changes to `A2Racer4.exe` in part 15.
@@ -1609,7 +1739,7 @@ After it, at `0x175FF0`, come two 32-bit values: a fixed width and height, or `0
 
 The display size check of part 17, the palette check of part 18, the Z-buffer retry of part 8, the list of part 19, the path cars of part 21 and the road seams of part 22 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. NASM pads that code with zero bytes to a multiple of 4; at 2136 bytes it needs none.
 
-2584 bytes at `0x18C470`:
+2644 bytes at `0x18C470`:
 
 ```text
 55 53 E8 75 01 00 00 85 C0 0F 85 67 01 00 00 68 27 5F 57 00 FF 15 A0 60
@@ -1719,7 +1849,10 @@ E0 DD D8 9E 77 50 31 C9 D9 44 8C 60 D8 C9 D9 1C 8E 41 83 F9 03 72 F1 DD
 D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
 00 00 D8 4E 08 DE C1 31 C9 D9 04 8E D8 C9 D8 AC 8E 80 00 00 00 D9 9C 8E
 80 00 00 00 41 83 F9 03 72 E7 EB 02 DD D8 DD D8 83 C4 6C 61 8B 4D 08 D9
-81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 00
+81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 8B 8E 50 02 00 00 85 C9 74
+16 80 BE 18 02 00 00 00 75 0D 83 7E 34 02 75 07 6A 01 8B 01 FF 50 20 8A
+86 38 02 00 00 C3 81 7E 34 02 00 00 01 B8 98 A0 48 00 74 05 B8 D8 A0 48
+00 FF E0 00
 ```
 
 | File offset | Original | Patched | What |
@@ -1842,6 +1975,8 @@ D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
 | `0x01B60F` | `E8 CC 07 00 00` | `E8 88 14 17 00` | passing remarks |
 | `0x016568` | `E8 D3 F8 FF FF` | `E8 D7 65 17 00` | path cars |
 | `0x105F33` | `8B 4D 08 D9 81 A0 00 00 00` | `E9 AE 6D 08 00 90 90 90 90` | road seams |
+| `0x08AD68` | `8A 86 38 02 00 00` | `E8 1A 21 10 00 90` | communicator photo |
+| `0x08A021` | `0F 85 B1 00 00 00` | `0F 85 87 2E 10 00` | communicator message wait |
 | `0x012BFA` | `8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00` | `8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90` | section log |
 | `0x0C9EF7` | `6A 00 50 FF 51 18` | `50 E8 18 28 0C 00` | palette entries |
 | `0x0518E0` | `55 8B EC 83 E4 F8 81 EC CC 00 00 00 8B 45 08 53 56 8B 35 D0 B0 73 00 8D 04 40 57 8D 14 80 A1 50 5E 71 00 C1 E2 04 8B 4C 02 24 03 F1 8D 04 CD 00 00 00 00 2B C1 8D 04 40 8B 0C C6 8D 04 C6 49 74 27 49 75 24 8B 48 04 8B 35 68 B1 73 00 8B 78 08 8D 34 CE 8B 4C 31 04 8B 35 20 B1 73 00 8B 0C B9 C1 E1 04 8B 1C 31 EB 06 8B 98 99 00 00 00 C7 44 24 1C 00 00 00 40 8B 4C 24 1C 05 80 00 00 00 C7 44 24 20 00 00 00 40 C7 44 24 24 00 00 00 40 8D BC 24 98 00 00 00 89 08 8B 4C 24 20 89 48 04 8B 4C 24 24 89 48 08 A1 50 5E 71 00 8B 35 D0 B0 73 00 8B 4C 02 24 03 F1 8D 04 CD 00 00 00 00 2B C1 B9 10 00 00 00 8D 04 40 8D 74 C6 10 F3 A5 8B 0D 50 5E 71 00 33 FF 8B 4C 0A 24 8D 04 CD 00 00 00 00 2B C1 8D 14 40 A1 D0 B0 73 00 03 C1 8D 4C D0 50 8B 54 D0 50 89 54 24 5C 8B 15 68 35 6C 00 8B 41 04 89 44 24 60 8B 04 95 18 35 6C 00 8B 49 08 8B 15 50 9B 71 00 89 4C 24 64 8D 0C 40 C1 E1 04 2B C8 8D 44 CA 08 8B 4C CA 08 89 4C 24 68 8B 50 04 89 54 24 6C 8B 40 08 89 44 24 70 8D 04 DD 00 00 00 00` | `E8 8B AB 13 00 89 1D C4 1F 75 00 89 2D C8 1F 75 00 A1 F8 5F 57 00 83 F8 02 72 2C E8 28 00 00 00 74 25 A1 F8 5F 57 00 89 E9 0F AF C8 0F AF C3 51 50 51 50 E8 D4 AC 13 00 85 C0 58 59 74 09 89 C3 89 CD A3 CC 1F 75 00 C3 56 57 81 EC 08 02 00 00 89 E6 8D BC 24 04 01 00 00 68 04 01 00 00 56 6A 00 FF 15 20 61 57 00 68 78 19 45 00 FF 15 A0 60 57 00 68 04 01 00 00 57 50 FF 15 20 61 57 00 91 E3 08 49 80 3C 0F 5C 75 F7 41 39 C9 F3 A6 8D A4 24 08 02 00 00 5F 5E C3 44 44 52 41 57 2E 44 4C 4C 00 5A 80 3D A0 37 5B 00 08 75 15 83 25 CC 1F 75 00 00 FF 35 9C 37 5B 00 FF 35 98 37 5B 00 EB 0C FF 35 C8 1F 75 00 FF 35 C4 1F 75 00 50 52 FF 61 54 68 B0 08 74 00 52 50 FF 51 30 85 C0 75 32 39 05 CC 1F 75 00 74 2A A1 B0 08 74 00 A3 D0 1F 75 00 68 40 60 00 00 FF 35 9C 37 5B 00 FF 35 98 37 5B 00 E8 18 31 07 00 83 C4 0C A3 B0 08 74 00 31 C0 C2 04 00 8B 15 D0 1F 75 00 85 D2 74 1B 50 6A 00 68 00 00 00 01 6A 00 FF 35 B0 08 74 00 6A 00 52 8B 0A FF 51 14 58 8B 08 6A 01 6A 00 50 FF 51 2C C3` | supersampling code |
@@ -2264,7 +2399,10 @@ E0 DD D8 9E 77 50 31 C9 D9 44 8C 60 D8 C9 D9 1C 8E 41 83 F9 03 72 F1 DD
 D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
 00 00 D8 4E 08 DE C1 31 C9 D9 04 8E D8 C9 D8 AC 8E 80 00 00 00 D9 9C 8E
 80 00 00 00 41 83 F9 03 72 E7 EB 02 DD D8 DD D8 83 C4 6C 61 8B 4D 08 D9
-81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 00
+81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 8B 8E 50 02 00 00 85 C9 74
+16 80 BE 18 02 00 00 00 75 0D 83 7E 34 02 75 07 6A 01 8B 01 FF 50 20 8A
+86 38 02 00 00 C3 81 7E 34 02 00 00 01 B8 98 A0 48 00 74 05 B8 D8 A0 48
+00 FF E0 00
 """)
 if data[RDATA_OFFSET:RDATA_OFFSET + len(RDATA)] not in (bytes(len(RDATA)), RDATA):
     raise RuntimeError("Unexpected bytes where the .rdata code goes. Wrong executable version?")
@@ -2389,6 +2527,8 @@ for offset, old, new in [
     (0x01B60F, "E8 CC 07 00 00", "E8 88 14 17 00"),
     (0x016568, "E8 D3 F8 FF FF", "E8 D7 65 17 00"),
     (0x105F33, "8B 4D 08 D9 81 A0 00 00 00", "E9 AE 6D 08 00 90 90 90 90"),
+    (0x08AD68, "8A 86 38 02 00 00", "E8 1A 21 10 00 90"),
+    (0x08A021, "0F 85 B1 00 00 00", "0F 85 87 2E 10 00"),
     (0x012BFA, "8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00", "8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90"),
     (0x0C9EF7, "6A 00 50 FF 51 18", "50 E8 18 28 0C 00"),
     (0x0518E0, "55 8B EC 83 E4 F8 81 EC CC 00 00 00 8B 45 08 53 56 8B 35 D0 B0 73 00 8D 04 40 57 8D 14 80 A1 50 5E 71 00 C1 E2 04 8B 4C 02 24 03 F1 8D 04 CD 00 00 00 00 2B C1 8D 04 40 8B 0C C6 8D 04 C6 49 74 27 49 75 24 8B 48 04 8B 35 68 B1 73 00 8B 78 08 8D 34 CE 8B 4C 31 04 8B 35 20 B1 73 00 8B 0C B9 C1 E1 04 8B 1C 31 EB 06 8B 98 99 00 00 00 C7 44 24 1C 00 00 00 40 8B 4C 24 1C 05 80 00 00 00 C7 44 24 20 00 00 00 40 C7 44 24 24 00 00 00 40 8D BC 24 98 00 00 00 89 08 8B 4C 24 20 89 48 04 8B 4C 24 24 89 48 08 A1 50 5E 71 00 8B 35 D0 B0 73 00 8B 4C 02 24 03 F1 8D 04 CD 00 00 00 00 2B C1 B9 10 00 00 00 8D 04 40 8D 74 C6 10 F3 A5 8B 0D 50 5E 71 00 33 FF 8B 4C 0A 24 8D 04 CD 00 00 00 00 2B C1 8D 14 40 A1 D0 B0 73 00 03 C1 8D 4C D0 50 8B 54 D0 50 89 54 24 5C 8B 15 68 35 6C 00 8B 41 04 89 44 24 60 8B 04 95 18 35 6C 00 8B 49 08 8B 15 50 9B 71 00 89 4C 24 64 8D 0C 40 C1 E1 04 2B C8 8D 44 CA 08 8B 4C CA 08 89 4C 24 68 8B 50 04 89 54 24 6C 8B 40 08 89 44 24 70 8D 04 DD 00 00 00 00", "E8 8B AB 13 00 89 1D C4 1F 75 00 89 2D C8 1F 75 00 A1 F8 5F 57 00 83 F8 02 72 2C E8 28 00 00 00 74 25 A1 F8 5F 57 00 89 E9 0F AF C8 0F AF C3 51 50 51 50 E8 D4 AC 13 00 85 C0 58 59 74 09 89 C3 89 CD A3 CC 1F 75 00 C3 56 57 81 EC 08 02 00 00 89 E6 8D BC 24 04 01 00 00 68 04 01 00 00 56 6A 00 FF 15 20 61 57 00 68 78 19 45 00 FF 15 A0 60 57 00 68 04 01 00 00 57 50 FF 15 20 61 57 00 91 E3 08 49 80 3C 0F 5C 75 F7 41 39 C9 F3 A6 8D A4 24 08 02 00 00 5F 5E C3 44 44 52 41 57 2E 44 4C 4C 00 5A 80 3D A0 37 5B 00 08 75 15 83 25 CC 1F 75 00 00 FF 35 9C 37 5B 00 FF 35 98 37 5B 00 EB 0C FF 35 C8 1F 75 00 FF 35 C4 1F 75 00 50 52 FF 61 54 68 B0 08 74 00 52 50 FF 51 30 85 C0 75 32 39 05 CC 1F 75 00 74 2A A1 B0 08 74 00 A3 D0 1F 75 00 68 40 60 00 00 FF 35 9C 37 5B 00 FF 35 98 37 5B 00 E8 18 31 07 00 83 C4 0C A3 B0 08 74 00 31 C0 C2 04 00 8B 15 D0 1F 75 00 85 D2 74 1B 50 6A 00 68 00 00 00 01 6A 00 FF 35 B0 08 74 00 6A 00 52 8B 0A FF 51 14 58 8B 08 6A 01 6A 00 50 FF 51 2C C3"),
