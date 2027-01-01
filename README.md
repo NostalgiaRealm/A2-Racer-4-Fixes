@@ -22,7 +22,8 @@ Fixes for the PC version of **A2 Racer 4**:
 - the T key, which makes your racer call out a remark, now works for Barbarally too, and Tommy and James have all of theirs;
 - a race with De Schaduw's truck, the car of Davilex's car update, no longer overwrites the police radio's memory, which could stop the race;
 - cars that drive a fixed route when you get near, such as the police cars that jump off the ramps on the highway, now stay on their route and make it up the ramp;
-- normal traffic trips far less over the seams between the triangles of the road, which could leave a car on its side or roof on an empty road.
+- normal traffic trips far less over the seams between the triangles of the road, which could leave a car on its side or roof on an empty road;
+- textures can get anisotropic filtering, 2x to 16x, when you ask the patcher for it.
 
 They consist of a patched `spel.dat` executable module that holds these fixes, small patches to `menu.exe` for the CD check and the long uptime and to `A2Racer4.exe` for the wait before the menu, and an automatic patcher called `A2Racer4Fixes`, for 64-bit and 32-bit Windows and Linux, that applies them to the game folder you choose. You run the patcher once.
 
@@ -138,6 +139,19 @@ A corner that is above a triangle of the ground and touches its edge is now trea
 This goes for every stage and every car. **Traffic can still fall over**: where the road has a real fold, step or sharp crest, where a car cuts a bend and touches a steep bank, and after a crash. In the test 9 of 242 cars fell over before and 7 of 327 after, too few to be sure of, so see this as fewer jolts, not as the end of fallen traffic.
 
 The details are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-22-traffic-that-trips-over-the-road).
+
+## Anisotropic filtering and antialiasing (v1.6.0)
+
+**Anisotropic filtering** is an option of the patcher: it asks for a level, 2, 4, 8 or 16, and Enter leaves the game's own filtering. With a level, the road and the pavement in the distance lose their grain.
+
+The game is a DirectX 5 program, and DirectX 5 has no anisotropic filter. So with a level set, the game asks for a DirectX 6 3D device and keeps using it the DirectX 5 way; the filter is then set next to the game's own. If any step of that is refused, the game makes its device as before and nothing changes. Without a level, this part of the patch does nothing.
+
+**Antialiasing can't be added by this patch.** DirectX 5 gives a game no way to ask for it, and the hint that DirectX 6 added is not offered by Windows 10, Wine or [D7VK](https://github.com/NostalgiaRealm/d7vk). Drawing the race at twice the size and scaling it down was tried as well: it worked under Wine, but not on Windows 10, so it was left out. Antialiasing has to come from what draws the picture:
+
+- With D7VK, on Linux and on Windows with a Vulkan graphics card: put its 32-bit `ddraw.dll` next to `spel.dat` and a `dxvk.conf` with `d7vk.msaa = 4` (2, 4 or 8). `d7vk.filtering = 16` gives anisotropic filtering there too.
+- With [DxWrapper](https://github.com/elishacloud/dxwrapper) and its `Dd7to9` option the game draws through Direct3D 9, and the antialiasing setting of the AMD or Nvidia driver then works.
+
+The details are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-23-anisotropic-filtering).
 
 ## Long uptime (v1.5.3)
 
@@ -269,7 +283,8 @@ chmod +x A2Racer4Fixes_linux_32bit
 Run it from anywhere and enter:
 
 1. the game folder, the folder that contains `spel.dat`. Press Enter if the patcher is already in that folder;
-2. nothing for the resolution: press Enter and the game follows your display. To fix it instead, type one such as `2560x1440`.
+2. nothing for the resolution: press Enter and the game follows your display. To fix it instead, type one such as `2560x1440`;
+3. nothing for the texture filtering: press Enter for the game's own. For anisotropic filtering, type `2`, `4`, `8` or `16`.
 
 It writes the patched `spel.dat`, `menu.exe` and `A2Racer4.exe` into that folder, and puts back the game's own overlay `.ini` files if an older version of this patch changed them. Every file it replaces is moved to a `4x3_backup` folder in the game folder; earlier backups are never overwritten. It refuses to patch an unknown `spel.dat` version.
 
@@ -347,7 +362,7 @@ This needs the game's own files, because a changed file would move twice. The pa
 
 ## Installation
 
-1. Run the patcher (on Windows, click Yes when it asks for administrator rights), then enter the game folder and press Enter at the resolution question. It writes the patched `spel.dat`, `menu.exe` and `A2Racer4.exe`, and moves the originals to the `4x3_backup` folder in the game folder.
+1. Run the patcher (on Windows, click Yes when it asks for administrator rights), then enter the game folder and press Enter at its questions. It writes the patched `spel.dat`, `menu.exe` and `A2Racer4.exe`, and moves the originals to the `4x3_backup` folder in the game folder.
 
 2. Start the racing part of the game normally.
 
@@ -379,6 +394,7 @@ Found a bug? [Open an issue](https://github.com/NostalgiaRealm/A2-Racer-4-Fixes/
 - The v1.5.2 frame rate fixes were checked in-game by the author before the release. Under Wine with software rendering they were measured again for v1.5.3, at exact limits of 15, 30, 60, 120, 165 and 240 frames per second, with a bot and with test placements, and ran on all nine stages for 150 seconds each at the limit of 240. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-13-what-still-counted-frames).
 - The v1.5.6 fixes were found and tested on Windows 11 Pro build 26300 with a Radeon RX 6700 XT and a 2560x1440 display, with a build from before the Z-buffer retry: the race ran at 1920x1080, and with the 3D card off at 640x480 with 8-bit color. The author started the game through the launcher there and found that the race looks right. In a Windows 11 VM at 2560x1440, v1.5.5 stopped with "pointer is not a dd object". The final v1.5.6, written there by the 64-bit patcher, chose 1920x1080, went back to a 16-bit Z-buffer as that VM needs, and ran the race with its 3D view and HUD in place. With the 3D card off, the earlier build got past the "could set entries" that stopped the original game there. Under Wine 11.20 the race ran at a 1024x768 and a 2560x1440 desktop. A test copy that refuses sizes above 2048, the way Windows 11 does, ran it at 1920x1080, and one whose 3D device refuses the deeper Z-buffer ran it with 16 bits. All four patchers write the same files; the 32-bit one also did on Windows 98 SE in a VM, before the Z-buffer retry. Not tested: Windows 10 on a display above 2048 pixels.
 - The v1.5.7 unlock was checked in a Windows 11 VM at 2560x1440, where the game then set that mode and asked for its 3D device at that size; the VM's display adapter had too little video memory for the hardware device there, so the race ran in software, while at a fixed 2560x1080 the hardware device drew the race. The assembled code was also run under Wine against the Windows 10 `d3dim.dll` and `d3dim700.dll`, where it changes 2 places in each. Under Wine the modules don't exist and the race starts as before. The hardware device at 2560x1440 on a real graphics card is still to be checked by the author.
+- The v1.6.0 filtering was tested under Wine 11.23 and on Windows 10. With plain Wine and software rendering, at 1024x768: the game made its DirectX 6 device, set the filter, and the picture of the start in Amsterdam changed as described, in 5 starts of 40 to 50 seconds; in one of them the game showed "Failed to get joystick data", which 4 starts without filtering didn't, and which wasn't seen again. With D7VK on a software Vulkan driver the race ran, but the picture didn't change; D7VK's own `d7vk.msaa = 4` and `d7vk.filtering = 16` did give smooth edges there, in one start. The author then ran it on a Windows 10 laptop, where the filtering works; no measurements were taken there. Both kinds of patcher write the same files, with and without a level.
 - The v1.5.11 fixes were tested under Wine 11.20 with software rendering, with a tool that reads the cars from the game's memory. Traffic: 24 races of two minutes on Bodensee with the player standing still, at 240 and 30 frames per second: 21 jolts in 10263 car-seconds, against 65 in 8228 in v1.5.10, and 7 of 327 cars fell over against 9 of 242. Cars on a fixed route: the second stage and the highway at 60 frames per second, 2 and 4 runs. Not tested on Windows, not on the other stages, and not with a player driving through the traffic.
 - The v1.5.10 fix for cars on a fixed route was tested under Wine 11.20 with software rendering, on the highway stage, with a tool that reads the cars from the game's memory. In v1.5.9 neither police car got up its ramp in 3 runs, at 30, 60 and 240 frames per second, nor with the original physics. In v1.5.10 both did in 7 of 7 runs at those rates. Only that stage was run, and real Windows is still to be checked by the author. All four patchers write the same files, and an upgrade from v1.5.9 works. The numbers are in [`README_technical_spel.dat.md`](README_technical_spel.dat.md#patch-part-21-cars-on-a-fixed-path).
 - The v1.5.9 truck fix was tested under Wine 11.20 with software rendering, on a copy of the game with the car update: a race with the truck on the Country etappe, gas held, and a tool that reads the game's memory. v1.5.8 wrote into the police radio's memory within 70 seconds; v1.5.9 wrote nothing there in 190 seconds of the same race. The crash itself was not reproduced on Windows or under Wine; it was found and checked in the web port, which runs the same game code. All four patchers write the same files, and an upgrade from v1.5.8 works.

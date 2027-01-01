@@ -115,6 +115,8 @@ GAME_LOG          equ 0x4c3fa0          ; writes a format and its values to debu
 MAKE_ZBUFFER      equ 0x4c0610          ; the game's Z-buffer: focus, depth, width, height
 MAKE_DEVICE       equ 0x4bbc50          ; thiscall, the device's GUID by value, returns the HRESULT
 DEVICE_MADE       equ 0x4bbed4          ; where FUN_004BBD40 goes on once it has a device
+DIRECT3D          equ 0x73b778          ; the game's IDirect3D2
+FILTER_CONTINUE   equ 0x4bc20a          ; FUN_004BC200 after its first three instructions
 HAL_GUID          equ 0x578d40          ; IID_IDirect3DHALDevice, the game's copy
 Z_SURFACE         equ 0x73b774          ; the Z-buffer
 Z_ATTACHED        equ 0x73b77c
@@ -179,6 +181,7 @@ HAL_ERROR    equ 0x751fb0               ; why Direct3D refused the hardware devi
 Z_DEPTH      equ 0x751fb4               ; depth of the Z-buffer create_zbuffer made last
 Z_ONLY_16    equ 0x751fb8               ; byte, 1 once a deeper Z-buffer cost the hardware device
 VIRTUAL_PROTECT equ 0x751fbc            ; VirtualProtect, looked up by unlock_d3d
+DEVICE3      equ 0x751fc0               ; the device as IDirect3DDevice3, when device_upgrade made one
 
 MODE_COUNT    equ 9                     ; the current mode, the 16-bit and the 24-bit entries
 
@@ -2328,6 +2331,175 @@ seam_normal:
     push CONTACT_NORMAL_CONTINUE
     ret
 seam_floor:   dd 0.7                    ; the least a triangle must face up or down to count as ground
+
+; ---------------------------------------------------------------------------------------
+; Part 23 (v1.6.0): anisotropic texture filtering, when the patcher was given a level.
+;
+; The game is a DirectX 5 program: it sets its texture filter with the render states
+; TEXTUREMAG and TEXTUREMIN, which know no anisotropic filter. That filter came with the
+; texture stages of DirectX 6, and a DirectX 5 device doesn't hand out the DirectX 6
+; interface. A DirectX 6 device does hand out the DirectX 5 one. So:
+;
+; device_upgrade runs where FUN_004BBC50 returns with its new device. It gives that device
+; back and makes a DirectX 6 one on the same surface, asks it for the DirectX 5 interface
+; for the game, and keeps the DirectX 6 one for filter_aniso. A DirectX 6 device starts
+; with specular light off where a DirectX 5 one has it on, so that is set back. If any
+; step fails the game gets a device as it made it itself.
+;
+; filter_aniso wraps FUN_004BC200, which sets the filter. After the game chose its
+; filtered mode, the minification filter of stage 0 is set to anisotropic, with the level
+; in aniso_level. The game's states are set first each time, because they set the filter
+; of that same stage. Magnification stays linear.
+; ---------------------------------------------------------------------------------------
+device_upgrade:                         ; eax = the HRESULT, esi = where the device is kept
+    and dword [DEVICE3], 0
+    test eax, eax
+    jnz .out
+    cmp dword [aniso_level], 2
+    jb .out                             ; off: the device stays as the game made it
+    pushad
+    xor eax, eax
+    push eax                            ; [ebp+12]: the DirectX 6 device
+    push eax                            ; [ebp+8]: IDirect3D3
+    push eax                            ; [ebp+4]: the surface as IDirectDrawSurface4
+    push eax                            ; [ebp]: the surface the game drew its device on
+    mov ebp, esp
+    mov edi, [esi]
+    push ebp
+    push edi
+    mov eax, [edi]
+    call [eax+0x40]                     ; IDirect3DDevice2::GetRenderTarget
+    test eax, eax
+    jnz .clean
+    lea eax, [ebp+4]
+    push eax
+    push iid_surface4
+    mov ecx, [ebp]
+    push ecx
+    mov eax, [ecx]
+    call [eax]                          ; QueryInterface
+    test eax, eax
+    jnz .clean
+    lea eax, [ebp+8]
+    push eax
+    push iid_direct3d3
+    mov ecx, [DIRECT3D]
+    push ecx
+    mov eax, [ecx]
+    call [eax]
+    test eax, eax
+    jnz .clean
+    push edi
+    mov eax, [edi]
+    call [eax+8]                        ; Release: one device per surface
+    push 0
+    lea eax, [ebp+12]
+    push eax
+    push dword [ebp+4]
+    lea eax, [esi+4]                    ; the device's GUID, which the game keeps behind it
+    push eax
+    mov ecx, [ebp+8]
+    push ecx
+    mov eax, [ecx]
+    call [eax+0x20]                     ; IDirect3D3::CreateDevice
+    test eax, eax
+    jnz .old
+    push esi
+    push iid_device2
+    mov ecx, [ebp+12]
+    push ecx
+    mov eax, [ecx]
+    call [eax]
+    push eax
+    mov ecx, [ebp+12]
+    push ecx
+    mov eax, [ecx]
+    call [eax+8]                        ; the game's interface keeps the device alive
+    pop eax
+    test eax, eax
+    jnz .old
+    mov eax, [ebp+12]
+    mov [DEVICE3], eax
+    mov ecx, [esi]
+    push 1
+    push 29                             ; D3DRENDERSTATE_SPECULARENABLE
+    push ecx
+    mov eax, [ecx]
+    call [eax+0x5c]
+    jmp .clean
+.old:
+    push esi
+    push dword [ebp]
+    lea eax, [esi+4]
+    push eax
+    mov ecx, [DIRECT3D]
+    push ecx
+    mov eax, [ecx]
+    call [eax+0x20]                     ; IDirect3D2::CreateDevice, as the game called it
+    mov [ebp+44], eax                   ; its result is what the game gets to see
+.clean:
+    mov ebx, 3
+.release:
+    pop ecx                             ; the surface twice and IDirect3D3, when they were had
+    jecxz .none
+    push ecx
+    mov eax, [ecx]
+    call [eax+8]
+.none:
+    dec ebx
+    jnz .release
+    pop ecx
+    popad
+.out:
+    pop edi                             ; the end of FUN_004BBC50
+    pop esi
+    pop ebx
+    ret 16
+
+filter_aniso:                           ; ecx = the device object, on the stack the mode
+    mov eax, [esp+4]
+    push ecx
+    push eax
+    call .game
+    pop ecx
+    mov edx, [DEVICE3]
+    test edx, edx
+    jz .done
+    cmp dword [ecx+0x2bd], 0            ; the mode it just set: 0 is unfiltered
+    je .done
+    push dword [aniso_level]
+    push 21                             ; D3DTSS_MAXANISOTROPY
+    push 0
+    push edx
+    mov eax, [edx]
+    call [eax+0xa0]                     ; IDirect3DDevice3::SetTextureStageState
+    mov edx, [DEVICE3]
+    push 3                              ; D3DTFN_ANISOTROPIC
+    push 17                             ; D3DTSS_MINFILTER
+    push 0
+    push edx
+    mov eax, [edx]
+    call [eax+0xa0]
+.done:
+    ret 4
+.game:
+    push esi                            ; the instructions the jump replaced
+    mov esi, ecx
+    cmp dword [esi+0x274], 1
+    push FILTER_CONTINUE
+    ret
+
+iid_surface4:  dd 0x0b2b8630
+               dw 0xad35, 0x11d0
+               db 0x8e, 0xa6, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b
+iid_direct3d3: dd 0xbb223240
+               dw 0xe72b, 0x11d0
+               db 0xa9, 0xb4, 0x00, 0xaa, 0x00, 0xc0, 0x99, 0x3e
+iid_device2:   dd 0x93281501
+               dw 0x8cf8, 0x11d0
+               db 0x89, 0xab, 0x00, 0xa0, 0xc9, 0x05, 0x41, 0x29
+    align 4, db 0
+aniso_level:  dd 0                      ; 0 is off; 2, 4, 8 or 16 is written here by the patcher. Last in this part.
 
 ; ---------------------------------------------------------------------------------------
 ; Third part: the redirected call in the SetEntries wrapper, at VA 0x4C9EF7, file 0xC9EF7.

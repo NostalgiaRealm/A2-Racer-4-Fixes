@@ -1422,6 +1422,57 @@ The recording with every contact per physics step was repeated with the new code
 - Crests. A corner that comes to a triangle that drops away is under that triangle's plane until it is past the edge, so the contact is left as it was there. A drop of a few degrees is covered within a few millimetres of the edge, a sharp crest is not.
 - Why a jolt is that strong. About half of the jolts in v1.5.10 had no tilted contact in the recording at all. Most of those are gone as well, so they come from the same contact, but the step in which the engine turns it into that much speed wasn't traced.
 
+
+## Patch part 23: anisotropic filtering
+
+Optional, since v1.6.0: the patcher asks for a level and writes it into `aniso_level`, the last four bytes of the code at `0x18C470`. With 0 there, both hooks of this part pass straight on and the game runs as in v1.5.11.
+
+### What the game does
+
+The race is a DirectX 5 program. It makes its 3D device with `IDirect3D2::CreateDevice` (`FUN_004BBC50`) and uses `IDirect3DDevice2`: textures by handle, and the filter through the render states `TEXTUREMAG` (17) and `TEXTUREMIN` (18), set in one place, `FUN_004BC200`. Its filtered mode is `D3DFILTER_LINEAR`, or `LINEARMIPLINEAR` with `mipmapping=1` in `game.ini`. Those states have no anisotropic value. DirectX 6 has one, as a texture stage state, on `IDirect3DDevice3`.
+
+### What was tried
+
+`tools/d3dprobe` (not in this repository) makes the same kinds of device on a small surface and prints what it gets. Under Wine 11.23 and under D7VK XP 0.3:
+
+| Question | Wine | D7VK |
+|---|---|---|
+| Does a DirectX 5 device hand out `IDirect3DDevice3`? | No, `E_NOINTERFACE` | No |
+| Does a DirectX 6 device hand out `IDirect3DDevice2`? | Yes | Yes |
+| Does that device take `D3DTSS_MINFILTER = D3DTFN_ANISOTROPIC` and a level of 16? | Yes | Yes |
+| Do the game's `TEXTUREMAG` and `TEXTUREMIN` states then undo it? | Yes, both filters | Yes, the min filter |
+| Render states that start differently on the DirectX 6 device | 29, `SPECULARENABLE`: 0 instead of 1 | the same one |
+| Is the antialias hint `DDSCAPS2_HINTANTIALIASING` offered? | No | No |
+| Edge pixels of a triangle drawn with the hint and `D3DRENDERSTATE_ANTIALIAS` | none in between | none in between |
+
+Wine's source agrees on the last two: every DirectDraw surface is made with `WINED3D_MULTISAMPLE_NONE`. So antialiasing can't be reached from the game's side there, and no patch row tries. With `d7vk.msaa = 4` in D7VK's `dxvk.conf` the same triangle got 929 in-between edge pixels, and the race got smooth edges.
+
+### The fix
+
+| Routine | Where | What it does |
+|---|---|---|
+| `device_upgrade` | the three ends of `FUN_004BBC50` (`0x4BBCE3`, and two short jumps to it) | With a device made and a level set: asks the device for its surface, releases the device, makes one with `IDirect3D3::CreateDevice` on the same surface, and asks that for `IDirect3DDevice2`, which goes where the game keeps its device. The `IDirect3DDevice3` pointer is kept at `0x751FC0`, without a reference of its own. Sets `SPECULARENABLE` to 1. If a step fails, it makes the device again the game's way and returns that result. |
+| `filter_aniso` | the start of `FUN_004BC200` | Runs the game's function, then for the filtered mode sets `D3DTSS_MAXANISOTROPY` to the level and `D3DTSS_MINFILTER` to anisotropic on stage 0. Magnification stays linear. |
+
+### Measurements
+
+Plain Wine with software OpenGL, 1024x768, the start of the first stage, standing still. A `+ddraw` trace shows the order: `d3d2_CreateDevice`, `d3d3_CreateDevice`, the query for `IDirect3DDevice2`, `SPECULARENABLE`, and then per filter change the game's two states followed by the two stage states. The mean difference between neighbouring pixels, which is what grain adds to:
+
+| Part of the picture | No level | 16 |
+|---|---|---|
+| Road in the distance | 4.02 | 3.67 |
+| Pavement on the left | 6.06 | 5.65 |
+| Building on the right | 11.00 | 10.88 |
+
+The same in three screenshots of one start, and with `mipmapping=1`. With D7VK on Mesa's software Vulkan driver the race ran on the DirectX 6 device, and these numbers stayed the same within 0.05: no visible change there.
+
+### What this doesn't establish
+
+- Windows beyond one laptop. On the author's Windows 10 laptop the filtering works in the race, without measurements, and `tools/d3dprobe` gave the same answers there as under Wine on the interfaces: no `IDirect3DDevice3` from a DirectX 5 device, `IDirect3DDevice2` from a DirectX 6 one, a highest level of 16, and `SPECULARENABLE` as the one state that starts differently. There the game's own filter states left the anisotropic setting in place. Other Windows versions and graphics cards weren't run.
+- Antialiasing was tried and dropped. Windows 10 doesn't offer the hint either and gave hard edges with it. Drawing the race at twice the size and copying it down (supersampling) worked under Wine, but not on that laptop, and a replacement `ddraw.dll` such as D7VK showed the copy as a second picture. No version has it.
+- In one of five starts with a level, the game showed "Failed to get joystick data" (`CJoystickDevice.cpp`, 157) during the start. Four starts without a level didn't. It wasn't seen again and wasn't looked into.
+- The second code part is now full: 2960 of 2960 bytes.
+
 ## All added and changed bytes
 
 This has every change from the parts above, apart from the bytes that parts 2 to 5 describe themselves, the changes to `menu.exe` in parts 7 and 14, and the changes to `A2Racer4.exe` in part 15.
@@ -1554,7 +1605,7 @@ After it, at `0x175FF0`, come two 32-bit values: a fixed width and height, or `0
 
 The display size check of part 17, the palette check of part 18, the Z-buffer retry of part 8, the list of part 19, the path cars of part 21 and the road seams of part 22 no longer fit there. They go in unused space at the end of `.rdata`, file offset `0x18C470`, VA `0x0058C470`, which is all zero in the original. The rows for `0x000220` and `0x00023C` in the table raise the virtual size of `.rdata` from `0x16464` to `0x17000`, so that space is certainly mapped, and make the section executable. NASM pads that code with zero bytes to a multiple of 4; at 2136 bytes it needs none.
 
-2584 bytes at `0x18C470`:
+2960 bytes at `0x18C470`:
 
 ```text
 55 53 E8 75 01 00 00 85 C0 0F 85 67 01 00 00 68 27 5F 57 00 FF 15 A0 60
@@ -1664,7 +1715,23 @@ E0 DD D8 9E 77 50 31 C9 D9 44 8C 60 D8 C9 D9 1C 8E 41 83 F9 03 72 F1 DD
 D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
 00 00 D8 4E 08 DE C1 31 C9 D9 04 8E D8 C9 D8 AC 8E 80 00 00 00 D9 9C 8E
 80 00 00 00 41 83 F9 03 72 E7 EB 02 DD D8 DD D8 83 C4 6C 61 8B 4D 08 D9
-81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 00
+81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 83 25 C0 1F 75 00 00 85 C0
+0F 85 D5 00 00 00 83 3D FC CF 58 00 02 0F 82 C8 00 00 00 60 31 C0 50 50
+50 50 89 E5 8B 3E 55 57 8B 07 FF 50 40 85 C0 0F 85 9B 00 00 00 8D 45 04
+50 68 CB CF 58 00 8B 4D 00 51 8B 01 FF 10 85 C0 0F 85 82 00 00 00 8D 45
+08 50 68 DB CF 58 00 8B 0D 78 B7 73 00 51 8B 01 FF 10 85 C0 75 6A 57 8B
+07 FF 50 08 6A 00 8D 45 0C 50 FF 75 04 8D 46 04 50 8B 4D 08 51 8B 01 FF
+50 20 85 C0 75 33 56 68 EB CF 58 00 8B 4D 0C 51 8B 01 FF 10 50 8B 4D 0C
+51 8B 01 FF 50 08 58 85 C0 75 16 8B 45 0C A3 C0 1F 75 00 8B 0E 6A 01 6A
+1D 51 8B 01 FF 50 5C EB 17 56 FF 75 00 8D 46 04 50 8B 0D 78 B7 73 00 51
+8B 01 FF 50 20 89 45 2C BB 03 00 00 00 59 E3 06 51 8B 01 FF 50 08 4B 75
+F4 59 61 5F 5E 5B C2 10 00 8B 44 24 04 51 50 E8 3F 00 00 00 59 8B 15 C0
+1F 75 00 85 D2 74 31 83 B9 BD 02 00 00 00 74 28 FF 35 FC CF 58 00 6A 15
+6A 00 52 8B 02 FF 90 A0 00 00 00 8B 15 C0 1F 75 00 6A 03 6A 11 6A 00 52
+8B 02 FF 90 A0 00 00 00 C2 04 00 56 89 CE 83 BE 74 02 00 00 01 68 0A C2
+4B 00 C3 30 86 2B 0B 35 AD D0 11 8E A6 00 60 97 97 EA 5B 40 32 22 BB 2B
+E7 D0 11 A9 B4 00 AA 00 C0 99 3E 01 15 28 93 F8 8C D0 11 89 AB 00 A0 C9
+05 41 29 00 00 00 00 00
 ```
 
 | File offset | Original | Patched | What |
@@ -1787,6 +1854,10 @@ D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
 | `0x01B60F` | `E8 CC 07 00 00` | `E8 88 14 17 00` | passing remarks |
 | `0x016568` | `E8 D3 F8 FF FF` | `E8 D7 65 17 00` | path cars |
 | `0x105F33` | `8B 4D 08 D9 81 A0 00 00 00` | `E9 AE 6D 08 00 90 90 90 90` | road seams |
+| `0x0BBCE3` | `5F 5E 5B C2 10 00` | `E9 9F 11 0D 00 90` | device for filtering |
+| `0x0BBD07` | `5F 5E` | `EB DA` | device for filtering |
+| `0x0BBD2B` | `5F 5E` | `EB B6` | device for filtering |
+| `0x0BC200` | `56 8B F1 83 BE 74 02 00 00 01` | `E9 6C 0D 0D 00 90 90 90 90 90` | anisotropic filter |
 | `0x012BFA` | `8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00` | `8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90` | section log |
 | `0x0C9EF7` | `6A 00 50 FF 51 18` | `50 E8 18 28 0C 00` | palette entries |
 | `0x000248` | `08 44 1C 00` | `00 50 1C 00` | data section size |
@@ -2093,6 +2164,7 @@ if data[CODE_OFFSET:CODE_OFFSET + len(CODE)] not in (bytes(len(CODE)), CODE):
 data[CODE_OFFSET:CODE_OFFSET + len(CODE)] = CODE
 # A fixed resolution, or 0 and 0 to follow the display.
 data[CODE_OFFSET + len(CODE):CODE_OFFSET + len(CODE) + 8] = struct.pack("<II", width, height)
+# Anisotropic filtering: 2, 4, 8 or 16 in the last four bytes of RDATA below turns it on (part 23).
 
 RDATA_OFFSET = 0x18C470
 RDATA = bytes.fromhex("""
@@ -2203,7 +2275,23 @@ E0 DD D8 9E 77 50 31 C9 D9 44 8C 60 D8 C9 D9 1C 8E 41 83 F9 03 72 F1 DD
 D8 D9 86 80 00 00 00 D8 0E D9 86 84 00 00 00 D8 4E 04 DE C1 D9 86 88 00
 00 00 D8 4E 08 DE C1 31 C9 D9 04 8E D8 C9 D8 AC 8E 80 00 00 00 D9 9C 8E
 80 00 00 00 41 83 F9 03 72 E7 EB 02 DD D8 DD D8 83 C4 6C 61 8B 4D 08 D9
-81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 00
+81 A0 00 00 00 68 3C 5F 50 00 C3 33 33 33 3F 83 25 C0 1F 75 00 00 85 C0
+0F 85 D5 00 00 00 83 3D FC CF 58 00 02 0F 82 C8 00 00 00 60 31 C0 50 50
+50 50 89 E5 8B 3E 55 57 8B 07 FF 50 40 85 C0 0F 85 9B 00 00 00 8D 45 04
+50 68 CB CF 58 00 8B 4D 00 51 8B 01 FF 10 85 C0 0F 85 82 00 00 00 8D 45
+08 50 68 DB CF 58 00 8B 0D 78 B7 73 00 51 8B 01 FF 10 85 C0 75 6A 57 8B
+07 FF 50 08 6A 00 8D 45 0C 50 FF 75 04 8D 46 04 50 8B 4D 08 51 8B 01 FF
+50 20 85 C0 75 33 56 68 EB CF 58 00 8B 4D 0C 51 8B 01 FF 10 50 8B 4D 0C
+51 8B 01 FF 50 08 58 85 C0 75 16 8B 45 0C A3 C0 1F 75 00 8B 0E 6A 01 6A
+1D 51 8B 01 FF 50 5C EB 17 56 FF 75 00 8D 46 04 50 8B 0D 78 B7 73 00 51
+8B 01 FF 50 20 89 45 2C BB 03 00 00 00 59 E3 06 51 8B 01 FF 50 08 4B 75
+F4 59 61 5F 5E 5B C2 10 00 8B 44 24 04 51 50 E8 3F 00 00 00 59 8B 15 C0
+1F 75 00 85 D2 74 31 83 B9 BD 02 00 00 00 74 28 FF 35 FC CF 58 00 6A 15
+6A 00 52 8B 02 FF 90 A0 00 00 00 8B 15 C0 1F 75 00 6A 03 6A 11 6A 00 52
+8B 02 FF 90 A0 00 00 00 C2 04 00 56 89 CE 83 BE 74 02 00 00 01 68 0A C2
+4B 00 C3 30 86 2B 0B 35 AD D0 11 8E A6 00 60 97 97 EA 5B 40 32 22 BB 2B
+E7 D0 11 A9 B4 00 AA 00 C0 99 3E 01 15 28 93 F8 8C D0 11 89 AB 00 A0 C9
+05 41 29 00 00 00 00 00
 """)
 if data[RDATA_OFFSET:RDATA_OFFSET + len(RDATA)] not in (bytes(len(RDATA)), RDATA):
     raise RuntimeError("Unexpected bytes where the .rdata code goes. Wrong executable version?")
@@ -2328,6 +2416,10 @@ for offset, old, new in [
     (0x01B60F, "E8 CC 07 00 00", "E8 88 14 17 00"),
     (0x016568, "E8 D3 F8 FF FF", "E8 D7 65 17 00"),
     (0x105F33, "8B 4D 08 D9 81 A0 00 00 00", "E9 AE 6D 08 00 90 90 90 90"),
+    (0x0BBCE3, "5F 5E 5B C2 10 00", "E9 9F 11 0D 00 90"),
+    (0x0BBD07, "5F 5E", "EB DA"),
+    (0x0BBD2B, "5F 5E", "EB B6"),
+    (0x0BC200, "56 8B F1 83 BE 74 02 00 00 01", "E9 6C 0D 0D 00 90 90 90 90 90"),
     (0x012BFA, "8D 04 96 83 3C 85 B0 2C 5D 00 FF 75 38 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C 85 B0 2C 5D 00 52 B9 60 34 5D 00 E8 3B 43 01 00 8B C8 E8 D4 26 01 00 8B 0D 5C BA 6F 00 8D 0C 89 8D 14 8E 89 04 95 E0 2E 5D 00", "8D 34 96 81 FE 8C 00 00 00 73 3A 83 3C B5 B0 2C 5D 00 FF 75 30 8B 0D A4 BA 6F 00 8B 15 58 BA 6F 00 89 0C B5 B0 2C 5D 00 52 B9 60 34 5D 00 E8 33 43 01 00 8B C8 E8 CC 26 01 00 89 04 B5 E0 2E 5D 00 90 90 90 90"),
     (0x0C9EF7, "6A 00 50 FF 51 18", "50 E8 18 28 0C 00"),
     (0x000248, "08 44 1C 00", "00 50 1C 00"),
